@@ -1,0 +1,76 @@
+# Core and tray segmentation model
+
+CoreLit uses one YOLO instance segmentation model with two classes, in this
+order: `tray`, `core_run`. A `core_run` annotation covers one continuous run in
+a tray row, including visible fractures. Annotate separate runs as separate
+masks. The tray polygon should cover the useful interior of the tray.
+
+## Dataset layout
+
+Use the Ultralytics segmentation format:
+
+```text
+core_data/
+  images/train/
+  images/val/
+  labels/train/
+  labels/val/
+  core_data.yaml
+```
+
+Each label text file has one line per object: class ID followed by normalized
+polygon coordinates. Class `0` is `tray`; class `1` is `core_run`. The tray
+image and labels must share the same basename.
+
+Example `core_data.yaml`:
+
+```yaml
+path: /data/core_data
+train: images/train
+val: images/val
+names: [tray, core_run]
+```
+
+Split by drillhole or acquisition batch so near-duplicate photos do not land in
+both training and validation sets. Label empty trays and images without cores
+as negative examples where applicable.
+
+## Convert CoreBreakout labels
+
+CoreBreakout provides BGS core-box photos with LabelMe polygon annotations.
+Download `assets.zip` from the [CoreBreakout v0.2 release](https://github.com/rgmyr/corebreakout/releases/tag/v0.2),
+then convert the extracted annotation tree:
+
+```bash
+python -m vision.convert_labelme /path/to/corebreakout/assets/data /data/core_data
+```
+
+The converter maps each `col*` instance to one whole `core_run` mask. It merges
+the extents of `tray*` and `col*` annotations into a convex tray-area mask.
+Review those derived tray masks and add labeled images from your own camera and
+tray setup for fine-tuning. BGS core photographs are released under the Open
+Government Licence; retain the required BGS attribution if you redistribute a
+derived dataset.
+
+## Train
+
+Install `backend/requirements.txt`, then run from the `backend` directory:
+
+```bash
+python -m vision.train /data/core_data/core_data.yaml --output /models --epochs 100 --imgsz 1024
+```
+
+The trainer fine-tunes the pretrained `yolo11n-seg.pt` model and copies the
+best checkpoint to `/models/core-runs.pt`. Override the base model with
+`CORE_BASE_MODEL` or set `--device` to `0`, `cpu`, or `mps`.
+
+The worker loads `/models/core-runs.pt` by default. Set
+`CORE_SEGMENTATION_MODEL` to use a different checkpoint. A physical length in
+millimetres is returned only when `CORE_MM_PER_PIXEL` has been calibrated for
+the image setup. Otherwise CoreLit reports mask-axis length in pixels.
+
+## Ultralytics licensing
+
+Ultralytics publishes YOLO under AGPL-3.0 and offers an Enterprise license for
+closed-source commercial use. Check the [current Ultralytics license terms](https://www.ultralytics.com/license)
+before deploying this implementation in a proprietary product or service.

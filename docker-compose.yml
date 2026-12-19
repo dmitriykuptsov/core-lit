@@ -1,0 +1,93 @@
+services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    environment:
+      - VITE_API_URL=http://localhost:5000
+    depends_on:
+      - api
+
+  api:
+    build: ./backend
+    command: flask --app app run --host=0.0.0.0 --port=5000 --debug
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./backend:/app
+      - uploads:/data/uploads
+      - ./model_weights:/models
+    environment:
+      - DATABASE_URL=mysql+pymysql://corelit:corelit@mysql:3306/corelit
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - UPLOAD_DIR=/data/uploads
+      - CORE_SEGMENTATION_MODEL=/models/core-runs.pt
+      - FLASK_APP=app
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: ./backend
+    command: celery -A app.celery worker --loglevel=info
+    volumes:
+      - ./backend:/app
+      - uploads:/data/uploads
+      - ./model_weights:/models
+    environment:
+      - DATABASE_URL=mysql+pymysql://corelit:corelit@mysql:3306/corelit
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - UPLOAD_DIR=/data/uploads
+      - CORE_SEGMENTATION_MODEL=/models/core-runs.pt
+      - CORE_SEGMENTATION_CONFIDENCE=${CORE_SEGMENTATION_CONFIDENCE:-0.25}
+      - CORE_SEGMENTATION_IMAGE_SIZE=${CORE_SEGMENTATION_IMAGE_SIZE:-1024}
+      - CORE_SEGMENTATION_CORE_CLASS=${CORE_SEGMENTATION_CORE_CLASS:-core_run}
+      - CORE_MM_PER_PIXEL=${CORE_MM_PER_PIXEL:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  trainer:
+    profiles: [training]
+    build: ./backend
+    command: python -m vision.train /data/core_data/core_data.yaml --output /models --epochs ${CORE_TRAIN_EPOCHS:-100} --imgsz ${CORE_TRAIN_IMAGE_SIZE:-1024}
+    volumes:
+      - ./backend:/app
+      - ./training_data:/data/core_data:ro
+      - ./model_weights:/models
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: corelit
+      MYSQL_USER: corelit
+      MYSQL_PASSWORD: corelit
+      MYSQL_ROOT_PASSWORD: localroot
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-plocalroot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  mysql_data:
+  uploads:
