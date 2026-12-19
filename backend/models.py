@@ -14,7 +14,8 @@ class Analysis(db.Model):
     status = db.Column(db.String(40), nullable=False, default="queued")
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     error = db.Column(db.Text, nullable=True)
-    ocr_results = db.Column(JSON, nullable=True, default=list)
+    # Keep the original SQL column name so existing classifications remain readable.
+    _results = db.Column("ocr_results", JSON, nullable=True, default=dict)
     tray_box = db.Column(JSON, nullable=True)
     core_detection_method = db.Column(db.String(40), nullable=True)
     intervals = db.relationship(
@@ -26,6 +27,17 @@ class Analysis(db.Model):
         order_by="CoreSegment.sort_order",
     )
 
+    @property
+    def lithology_predictions(self):
+        if not isinstance(self._results, dict):
+            return []
+        return self._results.get("lithology_predictions") or []
+
+    @lithology_predictions.setter
+    def lithology_predictions(self, predictions):
+        results = self._results if isinstance(self._results, dict) else {}
+        self._results = {**results, "lithology_predictions": predictions}
+
     def to_dict(self):
         return {
             "id": self.id,
@@ -33,7 +45,7 @@ class Analysis(db.Model):
             "status": self.status,
             "created_at": self.created_at.isoformat(),
             "error": self.error,
-            "ocr_results": self.ocr_results or [],
+            "lithology_predictions": self.lithology_predictions,
             "tray_box": self.tray_box,
             "core_detection_method": self.core_detection_method,
             "segmentation_overlay_url": f"/api/analyses/{self.id}/segmentation-overlay",

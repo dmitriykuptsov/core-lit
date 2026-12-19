@@ -785,6 +785,7 @@ def create_app():
 
         record.core_segments.clear()
         record.core_segments.extend(parsed)
+        record.lithology_predictions = []
         record.status = "segmentation_complete"
         db.session.commit()
         return jsonify(record.to_dict()), 201
@@ -861,8 +862,10 @@ def create_app():
                         or interval.depth_to != (interval.predicted_depth_to if interval.predicted_depth_to is not None else interval.depth_to)
                     )
             elif not segment.intervals:
-                ocr_results = record.ocr_results if isinstance(record.ocr_results, dict) else {}
-                prediction = next((item for item in ocr_results.get("lithology_predictions", []) if item.get("core_segment_id") == segment.id), None)
+                prediction = next(
+                    (item for item in record.lithology_predictions if item.get("core_segment_id") == segment.id),
+                    None,
+                )
                 if prediction and prediction.get("bands"):
                     from vision.lithology import intervals_for_depth
 
@@ -958,8 +961,7 @@ def create_app():
             return jsonify({"error": "Анализ не найден."}), 404
         if not record.core_segments:
             return jsonify({"error": "Перед классификацией литологии необходимо распознать участки керна."}), 409
-        ocr_results = record.ocr_results if isinstance(record.ocr_results, dict) else {}
-        if ocr_results.get("lithology_predictions"):
+        if record.lithology_predictions:
             return jsonify({"error": "Эти участки керна уже классифицированы. Измените прогнозы на панели проверки."}), 409
         record.status = "classification_queued"
         db.session.commit()

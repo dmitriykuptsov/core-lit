@@ -43,6 +43,10 @@ const dirtyIntervals = computed(() => (job.value?.intervals || []).filter((inter
   return saved && ['depth_from', 'depth_to', 'lithology', 'description'].some((key) => interval[key] !== saved[key])
 }))
 const hasCoreLength = computed(() => Boolean(job.value?.core_segments?.some((run) => run.pixel_length != null)))
+const depthsComplete = computed(() => {
+  const runs = job.value?.core_segments || []
+  return runs.length > 0 && runs.every((run) => run.depth_from != null && run.depth_to != null)
+})
 
 const resultGroups = computed(() => {
   if (!job.value) return []
@@ -499,7 +503,7 @@ onBeforeUnmount(() => clearInterval(pollTimer))
       <CoreSegmentationReview :job="job" :api-url="apiUrl" :segmenting="segmenting" :saving-segment-id="savingSegmentId" :saving-metadata-segment-id="savingMetadataSegmentId" :projects="projects" :catalog-saving="catalogSaving || loadingProjects" :catalog-error="catalogError" :error="error" @navigate="showLibrary" @retry-segmentation="retrySegmentation" @save-measurements="saveSegmentMeasurements" @save-core-metadata="saveCoreMetadata" @create-project="createProject" @rename-project="renameProject" @delete-project="deleteProject" @create-borehole="createBorehole" @rename-borehole="renameBorehole" @delete-borehole="deleteBorehole" />
       <section v-if="job.core_segments?.length" class="classifier-launch">
         <div><span class="section-kicker">{{ tr('КЛАССИФИКАТОР ЛИТОЛОГИИ DCID', 'DCID LITOLOGIYA TASNIFLAGICHI') }}</span><p>{{ ['classification_queued', 'classifying_lithology'].includes(job.status) ? tr('Классифицируем текстуры керна…', 'Kern teksturalari tasniflanmoqda…') : job.status === 'complete' ? tr('Прогнозы готовы к проверке.', 'Bashoratlar tekshirishga tayyor.') : tr('Фрагменты изображения будут сопоставлены с глубиной после ввода её начального и конечного значений. Вы также можете создать интервалы вручную.', 'Boshlang‘ich va yakuniy chuqurlik kiritilgach, rasm bo‘laklari chuqurlik bilan bog‘lanadi. Intervallarni qo‘lda ham yaratishingiz mumkin.') }}</p></div>
-        <button v-if="['segmentation_complete', 'awaiting_lithology_model', 'failed'].includes(job.status) && !job.ocr_results?.lithology_predictions?.length" class="primary-button" :disabled="classifying" @click="requestClassification">{{ classifying ? tr('Добавление в очередь…', 'Navbatga qo‘shilmoqda…') : tr('Классифицировать литологию', 'Litologiyani tasniflash') }}<span>↗</span></button>
+        <button v-if="['segmentation_complete', 'awaiting_lithology_model', 'failed'].includes(job.status) && !job.lithology_predictions?.length" class="primary-button" :disabled="classifying" @click="requestClassification">{{ classifying ? tr('Добавление в очередь…', 'Navbatga qo‘shilmoqda…') : tr('Классифицировать литологию', 'Litologiyani tasniflash') }}<span>↗</span></button>
       </section>
       <LithologyReview v-if="resultGroups.length" :groups="resultGroups" :job="job" :lithology-classes="lithologyClasses" :dirty-count="dirtyIntervals.length" :saving="saving" :exporting="exportingExcel" :save-message="saveMessage" @update-interval="updateInterval" @add-interval="addManualInterval" @save="saveCorrections" @export="exportLithologyExcel" />
       <section class="workflow-summary" :aria-label="tr('Этапы анализа', 'Tahlil bosqichlari')">
@@ -507,8 +511,12 @@ onBeforeUnmount(() => clearInterval(pollTimer))
         <div class="workflow-summary-steps">
           <div class="summary-step complete"><span>01</span><div><b>{{ tr('Изображение получено', 'Rasm qabul qilindi') }}</b><small>{{ tr('Снимок ящика сохранён', 'Quti rasmi saqlandi') }}</small></div><i>✓</i></div><span class="summary-connector"></span>
           <div class="summary-step" :class="{ active: ['segment_queued', 'processing_image'].includes(job.status), complete: !!job.core_segments?.length }"><span>02</span><div><b>{{ tr('Маски ящика и керна', 'Quti va kern maskalari') }}</b><small>{{ tr('Сегментация объектов', 'Obyektlarni segmentlash') }}</small></div><i>{{ job.core_segments?.length ? '✓' : '·' }}</i></div><span class="summary-connector"></span>
-          <div class="summary-step" :class="{ complete: !!job.ocr_results?.engine, active: ['segment_queued', 'processing_image'].includes(job.status) && !job.ocr_results?.engine }"><span>03</span><div><b>{{ tr('Отметки глубины', 'Chuqurlik belgilari') }}</b><small>{{ tr('OCR и сопоставление рядов', 'OCR va qatorlarni moslashtirish') }}</small></div><i>{{ job.ocr_results?.engine ? '✓' : '·' }}</i></div><span class="summary-connector"></span>
-          <div class="summary-step" :class="{ complete: hasCoreLength }"><span>04</span><div><b>{{ tr('Оценка длины', 'Uzunlikni baholash') }}</b><small>{{ tr('Ось маски и масштаб', 'Maska o‘qi va masshtab') }}</small></div><i>{{ hasCoreLength ? '✓' : '·' }}</i></div>
+          <div class="summary-step" :class="{ complete: hasCoreLength }"><span>03</span><div><b>{{ tr('Оценка длины', 'Uzunlikni baholash') }}</b><small>{{ tr('Ось маски и масштаб', 'Maska o‘qi va masshtab') }}</small></div><i>{{ hasCoreLength ? '✓' : '·' }}</i></div><span class="summary-connector"></span>
+          <div class="summary-step" :class="{ complete: depthsComplete, active: job.core_segments?.length && !depthsComplete }">
+            <span>04</span>
+            <div><b>{{ tr('Ввод глубины', 'Chuqurlikni kiritish') }}</b><small>{{ tr('Начало и конец каждого участка', 'Har bir bo‘lakning boshi va oxiri') }}</small></div>
+            <i>{{ depthsComplete ? '✓' : '·' }}</i>
+          </div>
         </div>
       </section>
     </template>

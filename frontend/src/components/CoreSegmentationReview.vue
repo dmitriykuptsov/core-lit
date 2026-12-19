@@ -25,11 +25,11 @@ const showCatalog = ref(false)
 const measurementDrafts = ref({})
 const metadataDrafts = ref({})
 const coreRuns = computed(() => props.job.core_segments || [])
-const depthCount = computed(() => props.job.ocr_results?.depth_labels?.length || props.job.ocr_results?.depth_ranges?.length || 0)
+const depthCount = computed(() => coreRuns.value.filter((run) => run.depth_from != null && run.depth_to != null).length)
 const lengthsAvailable = computed(() => coreRuns.value.filter((run) => run.length_mm != null).length)
 const statusText = computed(() => ({
   segment_queued: tr('В очереди на анализ', 'Tahlil navbatida'),
-  processing_image: tr('Распознавание изображения и отметок', 'Rasm va belgilar aniqlanmoqda'),
+  processing_image: tr('Поиск ящика и керна', 'Quti va kern qidirilmoqda'),
   awaiting_segmentation_model: tr('Модель не установлена', 'Model o‘rnatilmagan'),
   segmentation_complete: tr('Распознавание завершено', 'Aniqlash tugallandi'),
   classification_queued: tr('Классификация в очереди', 'Tasniflash navbatda'),
@@ -41,18 +41,20 @@ const statusText = computed(() => ({
 const isProcessing = computed(() => ['segment_queued', 'processing_image'].includes(props.job.status))
 const hasRuns = computed(() => coreRuns.value.length > 0)
 
-watch(() => JSON.stringify(coreRuns.value.map((run) => ({
-  id: run.id,
-  depth_from: run.depth_from,
-  depth_to: run.depth_to,
-  length_mm: run.length_mm,
-}))), (serializedRuns) => {
-  const runs = JSON.parse(serializedRuns)
-  measurementDrafts.value = Object.fromEntries(runs.map((run) => [run.id, {
-    depth_from: run.depth_from ?? '',
-    depth_to: run.depth_to ?? '',
-    length_mm: run.length_mm ?? '',
-  }]))
+watch(coreRuns, (runs, previousRuns = []) => {
+  // Saving one run refreshes the whole analysis. Keep edits on the other runs.
+  const previous = new Map(previousRuns.map((run) => [run.id, run]))
+  measurementDrafts.value = Object.fromEntries(runs.map((run) => {
+    const saved = previous.get(run.id)
+    if (saved && saved.depth_from === run.depth_from && saved.depth_to === run.depth_to && saved.length_mm === run.length_mm) {
+      return [run.id, measurementDrafts.value[run.id]]
+    }
+    return [run.id, {
+      depth_from: run.depth_from ?? '',
+      depth_to: run.depth_to ?? '',
+      length_mm: run.length_mm ?? '',
+    }]
+  }))
 }, { immediate: true })
 
 watch(() => JSON.stringify(coreRuns.value.map((run) => ({
@@ -68,7 +70,7 @@ watch(() => JSON.stringify(coreRuns.value.map((run) => ({
 }, { immediate: true })
 
 function displayDepth(run) {
-  if (run.depth_from == null) return tr('Глубина не распознана', 'Chuqurlik aniqlanmadi')
+  if (run.depth_from == null) return tr('Глубина не указана', 'Chuqurlik ko‘rsatilmagan')
   if (run.depth_to == null) return `${tr('От', 'Dan')} ${Number(run.depth_from).toFixed(2)} ${tr('м', 'm')}`
   return `${Number(run.depth_from).toFixed(2)} — ${Number(run.depth_to).toFixed(2)} ${tr('м', 'm')}`
 }
@@ -80,7 +82,7 @@ function displayLength(run) {
 }
 
 function lithologyPrediction(run) {
-  const match = props.job.ocr_results?.lithology_predictions?.find((item) => item.core_segment_id === run.id || item.sort_order === run.sort_order)
+  const match = props.job.lithology_predictions?.find((item) => item.core_segment_id === run.id || item.sort_order === run.sort_order)
   return match?.predictions || []
 }
 
@@ -159,12 +161,22 @@ function saveMeasurements(run) {
 
     <div v-if="isProcessing" class="processing-card" aria-live="polite">
       <div class="processing-orbit"><span></span><i></i><b></b></div>
-      <div class="processing-copy"><span class="section-kicker">{{ tr('АНАЛИЗ ИЗОБРАЖЕНИЯ', 'RASM TAHLILI') }}</span><h2>{{ job.status === 'processing_image' ? tr('Распознаём изображение ящика', 'Quti rasmi aniqlanmoqda') : tr('Изображение в очереди', 'Rasm navbatda') }}</h2><p>{{ tr('Ищем границы ящика, участки керна и отметки глубины.', 'Quti chegaralari, kern bo‘laklari va chuqurlik belgilarini qidirmoqdamiz.') }}</p><div class="progress-track"><span></span></div><div class="processing-steps"><span class="step-done"><i>✓</i> {{ tr('Изображение получено', 'Rasm qabul qilindi') }}</span><span class="step-current"><i></i> {{ tr('Поиск ящика и керна', 'Quti va kern qidirilmoqda') }}</span><span><i></i> {{ tr('Чтение отметок глубины', 'Chuqurlik belgilari o‘qilmoqda') }}</span></div></div>
+      <div class="processing-copy">
+        <span class="section-kicker">{{ tr('АНАЛИЗ ИЗОБРАЖЕНИЯ', 'RASM TAHLILI') }}</span>
+        <h2>{{ job.status === 'processing_image' ? tr('Выделяем участки керна', 'Kern bo‘laklarini ajratmoqdamiz') : tr('Изображение в очереди', 'Rasm navbatda') }}</h2>
+        <p>{{ tr('После обработки укажите начальную и конечную глубину каждого участка.', 'Rasmga ishlov berilgach, har bir bo‘lakning boshlang‘ich va yakuniy chuqurligini kiriting.') }}</p>
+        <div class="progress-track"><span></span></div>
+        <div class="processing-steps">
+          <span class="step-done"><i>✓</i> {{ tr('Изображение получено', 'Rasm qabul qilindi') }}</span>
+          <span class="step-current"><i></i> {{ tr('Поиск ящика и керна', 'Quti va kern qidirilmoqda') }}</span>
+          <span><i></i> {{ tr('Оценка длины', 'Uzunlikni baholash') }}</span>
+        </div>
+      </div>
       <div class="processing-preview"><img :src="`${apiUrl}${job.image_url}`" :alt="`${tr('Загруженный ящик керна', 'Yuklangan kern qutisi')}: ${job.filename}`" /></div>
     </div>
 
     <div v-else-if="job.status === 'awaiting_segmentation_model'" class="notice-card model-notice">
-      <div class="notice-icon">✳</div><div><span class="section-kicker">{{ tr('ИЗОБРАЖЕНИЕ СОХРАНЕНО · OCR ГОТОВ', 'RASM SAQLANDI · OCR TAYYOR') }}</span><h2>{{ tr('Модель сегментации ещё не установлена', 'Segmentatsiya modeli hali o‘rnatilmagan') }}</h2><p>{{ tr('Снимок сохранён в архиве анализов. Когда обученная модель будет доступна, нажмите «Запустить распознавание снова», чтобы выделить ящик и керн.', 'Rasm tahlillar arxivida saqlandi. O‘rgatilgan model tayyor bo‘lgach, quti va kernni ajratish uchun «Qayta aniqlash» tugmasini bosing.') }}</p></div>
+      <div class="notice-icon">✳</div><div><span class="section-kicker">{{ tr('ИЗОБРАЖЕНИЕ СОХРАНЕНО', 'RASM SAQLANDI') }}</span><h2>{{ tr('Модель сегментации ещё не установлена', 'Segmentatsiya modeli hali o‘rnatilmagan') }}</h2><p>{{ tr('Снимок сохранён в архиве анализов. Когда обученная модель будет доступна, нажмите «Запустить распознавание снова», чтобы выделить ящик и керн.', 'Rasm tahlillar arxivida saqlandi. O‘rgatilgan model tayyor bo‘lgach, quti va kernni ajratish uchun «Qayta aniqlash» tugmasini bosing.') }}</p></div>
       <div class="notice-preview"><img :src="`${apiUrl}${job.image_url}`" :alt="`${tr('Загруженный ящик керна', 'Yuklangan kern qutisi')}: ${job.filename}`" /></div>
     </div>
 
@@ -177,7 +189,14 @@ function saveMeasurements(run) {
       <div class="metric-grid">
         <article class="metric-card metric-primary"><span class="metric-icon">⌗</span><div><span class="metric-label">{{ tr('УЧАСТКИ КЕРНА', 'KERN BO‘LAKLARI') }}</span><strong>{{ coreRuns.length.toString().padStart(2, '0') }}</strong><small>{{ tr('Найденные сегменты', 'Aniqlangan segmentlar') }}</small></div></article>
         <article class="metric-card"><span class="metric-icon tray-icon">▤</span><div><span class="metric-label">{{ tr('ЯЩИК', 'QUTI') }}</span><strong>{{ job.tray_box ? tr('Найден', 'Topildi') : '—' }}</strong><small>{{ job.tray_box ? tr('Область ящика выделена', 'Quti sohasi ajratildi') : tr('Маска ящика недоступна', 'Quti maskasi mavjud emas') }}</small></div></article>
-        <article class="metric-card"><span class="metric-icon depth-icon">⌁</span><div><span class="metric-label">{{ tr('ОТМЕТКИ ГЛУБИНЫ', 'CHUQURLIK BELGILARI') }}</span><strong>{{ depthCount.toString().padStart(2, '0') }}</strong><small>{{ tr('Найдено с помощью OCR', 'OCR yordamida topildi') }}</small></div></article>
+        <article class="metric-card">
+          <span class="metric-icon depth-icon">↕</span>
+          <div>
+            <span class="metric-label">{{ tr('ГЛУБИНА', 'CHUQURLIK') }}</span>
+            <strong>{{ depthCount }} / {{ coreRuns.length }}</strong>
+            <small>{{ tr('Участки с диапазоном глубин', 'Chuqurlik oralig‘i kiritilgan bo‘laklar') }}</small>
+          </div>
+        </article>
         <article class="metric-card"><span class="metric-icon length-icon">↔</span><div><span class="metric-label">{{ tr('ШКАЛА ДЛИНЫ', 'UZUNLIK SHKALASI') }}</span><strong>{{ lengthsAvailable ? tr('Измерена', 'O‘lchandi') : tr('Пиксели', 'Piksellar') }}</strong><small>{{ lengthsAvailable ? tr(`Длина ${lengthsAvailable} участков в мм`, `${lengthsAvailable} ta bo‘lak uzunligi mm da`) : tr('Добавьте калибровку мм на пиксель', 'Piksel uchun mm kalibrovkasini kiriting') }}</small></div></article>
       </div>
 
@@ -213,16 +232,6 @@ function saveMeasurements(run) {
         </div>
       </section>
     </template>
-
-    <section v-if="job.ocr_results?.engine" class="ocr-card">
-      <div class="ocr-header"><div class="ocr-symbol">Aa</div><div><span class="section-kicker">03 / {{ tr('ЧТЕНИЕ НАДПИСЕЙ', 'YOZUVLARNI O‘QISH') }}</span><h2>{{ tr('Отметки глубины', 'Chuqurlik belgilari') }} <em>{{ tr('по OCR', 'OCR orqali') }}</em></h2></div><span class="ocr-engine">{{ job.ocr_results.engine === 'tesseract' ? 'Tesseract OCR' : job.ocr_results.engine }}</span></div>
-      <p v-if="job.ocr_results.error" class="ocr-inline-error">{{ localizeMessage(job.ocr_results.error) }}</p>
-      <div v-if="job.ocr_results.depth_ranges?.length" class="ocr-results"><div v-for="(range, index) in job.ocr_results.depth_ranges" :key="`${range.text}-${index}`" class="ocr-result"><span class="ocr-result-index">{{ String(index + 1).padStart(2, '0') }}</span><strong>{{ range.from }} <i>→</i> {{ range.to }} <small>{{ tr('м', 'm') }}</small></strong><span class="ocr-confidence">{{ range.confidence }}% OCR</span></div></div>
-      <div v-else-if="job.ocr_results.depth_labels?.length" class="ocr-results marker-results"><div v-for="(label, index) in job.ocr_results.depth_labels" :key="`depth-${index}`" class="ocr-result"><span class="ocr-result-index">{{ String(index + 1).padStart(2, '0') }}</span><strong>{{ label.depth }} <small>{{ tr('м', 'm') }}</small></strong><span class="ocr-confidence">{{ label.confidence }}% OCR</span></div></div>
-      <div v-else-if="!job.ocr_results.error" class="ocr-empty">{{ tr('Отметки глубины не найдены. Вы всё ещё можете проверить распознанные маски.', 'Chuqurlik belgilari topilmadi. Aniqlangan maskalarni baribir tekshirishingiz mumkin.') }}</div>
-      <details v-if="job.ocr_results.detections?.length" class="ocr-details"><summary>{{ tr('Показать распознанные строки', 'Aniqlangan matn qatorlarini ko‘rsatish') }} ({{ job.ocr_results.detections.length }})</summary><ul><li v-for="(line, index) in job.ocr_results.detections" :key="index">{{ line.text }} <span>{{ line.confidence }}%</span></li></ul></details>
-      <p class="ocr-disclaimer">{{ tr('Проверьте результаты OCR и порядок отметок глубины до внесения данных в геологический журнал.', 'Geologik jurnalga kiritishdan oldin OCR natijalari va chuqurlik belgilari tartibini tekshiring.') }}</p>
-    </section>
 
     <p v-if="error" class="review-error" role="alert">{{ localizeMessage(error) }}</p>
     <ProjectBoreholeManager

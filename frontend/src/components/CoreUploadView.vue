@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { localizeMessage, tr } from '../i18n/index.js'
 
-defineProps({ uploading: Boolean, error: { type: String, default: '' } })
+const props = defineProps({ uploading: Boolean, error: { type: String, default: '' } })
 const emit = defineEmits(['upload', 'upload-error'])
 const file = ref(null)
 const preview = ref('')
@@ -40,7 +40,7 @@ function removeFile() {
 }
 
 function submit() {
-  if (file.value && !uploading) emit('upload', file.value)
+  if (file.value && !props.uploading) emit('upload', file.value)
 }
 
 onBeforeUnmount(() => {
@@ -53,11 +53,11 @@ onBeforeUnmount(() => {
     <div class="upload-intro">
       <div class="eyebrow"><span></span> {{ tr('АНАЛИЗ ИЗОБРАЖЕНИЯ КЕРНА', 'KERN TASVIRINI TAHLIL QILISH') }}</div>
       <h1>{{ tr('Что скрывает', 'Kern qutisining') }}<br /><em>{{ tr('ящик керна.', 'ichida nima bor?') }}</em></h1>
-      <p>{{ tr('Загрузите снимок ящика. CoreLit определит его границы, выделит непрерывные участки керна и распознает видимые отметки глубины.', 'Kern qutisining rasmini yuklang. CoreLit uning chegaralarini aniqlaydi, yaxlit kern bo‘laklarini ajratadi va ko‘rinib turgan chuqurlik belgilarini taniydi.') }}</p>
+      <p>{{ tr('Загрузите снимок ящика. CoreLit выделит ящик и участки керна. Для каждого участка укажите начальную и конечную глубину вручную.', 'Kern qutisining rasmini yuklang. CoreLit quti va kern bo‘laklarini ajratadi. Har bir bo‘lak uchun boshlang‘ich va yakuniy chuqurlikni qo‘lda kiriting.') }}</p>
       <div class="capability-list" :aria-label="tr('Возможности распознавания', 'Aniqlash imkoniyatlari')">
         <span><b>01</b> {{ tr('Маски ящика и керна', 'Quti va kern maskalari') }}</span>
-        <span><b>02</b> {{ tr('Распознавание глубины', 'Chuqurlikni aniqlash') }}</span>
-        <span><b>03</b> {{ tr('Оценка длины', 'Uzunlikni baholash') }}</span>
+        <span><b>02</b> {{ tr('Оценка длины', 'Uzunlikni baholash') }}</span>
+        <span><b>03</b> {{ tr('Ввод глубины', 'Chuqurlikni kiritish') }}</span>
       </div>
     </div>
 
@@ -119,7 +119,7 @@ onBeforeUnmount(() => {
         <span class="workflow-arrow">→</span>
         <div class="workflow-item"><span class="workflow-number">02</span><span><b>{{ tr('Распознавание', 'Aniqlash') }}</b><small>{{ tr('Маски ящика и участков керна', 'Quti va kern bo‘laklari maskalari') }}</small></span></div>
         <span class="workflow-arrow">→</span>
-        <div class="workflow-item"><span class="workflow-number">03</span><span><b>{{ tr('Проверка', 'Tekshirish') }}</b><small>{{ tr('Глубина и длина', 'Chuqurlik va uzunlik') }}</small></span></div>
+        <div class="workflow-item"><span class="workflow-number">03</span><span><b>{{ tr('Измерения', 'O‘lchovlar') }}</b><small>{{ tr('Укажите глубину и длину', 'Chuqurlik va uzunlikni kiriting') }}</small></span></div>
       </div>
     </div>
   </section>

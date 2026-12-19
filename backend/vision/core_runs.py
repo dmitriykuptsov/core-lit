@@ -79,7 +79,6 @@ def extract_core_runs(image_path, output_dir, model_path=None):
 
     names = result.names
     names = {int(key): value for key, value in names.items()} if isinstance(names, dict) else dict(enumerate(names))
-    confidence = result.boxes.conf.detach().cpu().numpy()
     class_ids = result.boxes.cls.detach().cpu().numpy().astype(int)
     masks = result.masks.data.detach().cpu().numpy()
     tray_masks, detected = [], []
@@ -123,8 +122,6 @@ def extract_core_runs(image_path, output_dir, model_path=None):
             "pixel_length": pixel_length,
             "length_mm": pixel_length * mm_per_pixel if mm_per_pixel else None,
             "crop_path": str(crop_path),
-            "confidence": float(confidence[index]),
-            "center_y": (y0 + y1) / 2,
         })
 
     detected.sort(key=lambda item: (item["y"], item["x"]))

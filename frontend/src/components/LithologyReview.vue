@@ -53,7 +53,13 @@ function plural(count, one, few, many, uzbekLabel) {
       <div class="interval-panel">
         <div class="panel-label"><span>{{ tr('ГЛУБИНА И ОПИСАНИЕ ЛИТОЛОГИИ', 'CHUQURLIK VA LITOLOGIYA TAVSIFI') }}</span><span>{{ tr('Прокрутите для просмотра', 'Ko‘rish uchun aylantiring') }}</span></div>
         <div class="interval-list">
-          <div v-if="!group.intervals.length" class="no-intervals"><b>{{ tr('Интервалов литологии пока нет', 'Litologiya intervallari hali yo‘q') }}</b><span>{{ tr('Добавьте их вручную или запустите классификатор после ввода диапазона глубины керна.', 'Ularni qo‘lda qo‘shing yoki kern chuqurligi oralig‘ini kiritgach tasniflagichni ishga tushiring.') }}</span></div>
+          <div v-if="!group.intervals.length" class="no-intervals">
+            <b>{{ tr('Интервалов литологии пока нет', 'Litologiya intervallari hali yo‘q') }}</b>
+            <span v-if="job.lithology_predictions?.some(item => item.core_segment_id === group.coreSegmentId && item.bands?.length)">
+              {{ tr('Сохраните начальную и конечную глубину участка, чтобы получить интервалы по готовому прогнозу.', 'Tayyor bashorat asosida intervallarni olish uchun bo‘lakning boshlang‘ich va yakuniy chuqurligini saqlang.') }}
+            </span>
+            <span v-else>{{ tr('Добавьте интервалы вручную или укажите глубины и запустите классификацию.', 'Intervallarni qo‘lda qo‘shing yoki chuqurliklarni kiritib, tasniflashni boshlang.') }}</span>
+          </div>
           <LithologyIntervalEditor v-for="(interval, index) in group.intervals" :key="interval.id" :interval="interval" :index="index" :lithology-classes="lithologyClasses" @update="emit('update-interval', $event)" />
         </div>
         <div class="save-bar">

@@ -83,6 +83,7 @@ function analysisContext(analysis) {
   const depthFrom = intervals.length ? Math.min(...intervals.map((run) => Number(run.depth_from))) : null
   const depthTo = intervals.length ? Math.max(...intervals.map((run) => Number(run.depth_to))) : null
   return {
+    depthCount: intervals.length,
     project: projects.length ? projects.join(', ') : tr('Проект не указан', 'Loyiha ko‘rsatilmagan'),
     borehole: boreholes.length ? boreholes.join(', ') : tr('Скважина не указана', 'Quduq ko‘rsatilmagan'),
     depth: depthFrom == null ? tr('Глубина не указана', 'Chuqurlik ko‘rsatilmagan') : `${depthFrom.toFixed(2)}–${depthTo.toFixed(2)} ${tr('м', 'm')}`,
@@ -150,7 +151,7 @@ function analysisContext(analysis) {
       <div class="empty-search-mark">⌕</div><span class="section-kicker">{{ tr('ПОИСК ЗАВЕРШЁН', 'QIDIRUV YAKUNLANDI') }}</span><h3>{{ tr('Подходящих снимков нет', 'Mos rasmlar topilmadi') }}</h3><p>{{ tr('Попробуйте изменить проект, скважину или диапазон глубины.', 'Loyiha, quduq yoki chuqurlik oralig‘ini o‘zgartirib ko‘ring.') }}</p><button class="filter-submit" @click="clearFilters">{{ tr('Сбросить фильтры', 'Filtrlarni tozalash') }}</button>
     </div>
     <div v-else-if="!total" class="archive-empty">
-      <div class="empty-tray-mark"><span></span><span></span><span></span></div><span class="section-kicker">{{ tr('ВАШ ПЕРВЫЙ ЯЩИК КЕРНА', 'BIRINCHI KERN QUTINGIZ') }}</span><h3>{{ tr('В архиве пока пусто', 'Arxiv hozircha bo‘sh') }}</h3><p>{{ tr('Загрузите чёткий снимок ящика, чтобы распознать участки керна и отметки глубины.', 'Kern bo‘laklari va chuqurlik belgilarini aniqlash uchun qutining aniq rasmini yuklang.') }}</p><button class="run-button" @click="emit('new-analysis')"><span>{{ tr('Загрузить снимок ящика', 'Quti rasmini yuklash') }}</span><span class="button-arrow">↗</span></button>
+      <div class="empty-tray-mark"><span></span><span></span><span></span></div><span class="section-kicker">{{ tr('ВАШ ПЕРВЫЙ ЯЩИК КЕРНА', 'BIRINCHI KERN QUTINGIZ') }}</span><h3>{{ tr('В архиве пока пусто', 'Arxiv hozircha bo‘sh') }}</h3><p>{{ tr('Загрузите чёткий снимок ящика, чтобы выделить участки керна и указать их глубину.', 'Kern bo‘laklarini ajratish va ularning chuqurligini kiritish uchun qutining aniq rasmini yuklang.') }}</p><button class="run-button" @click="emit('new-analysis')"><span>{{ tr('Загрузить снимок ящика', 'Quti rasmini yuklash') }}</span><span class="button-arrow">↗</span></button>
     </div>
     <div v-else>
       <div class="archive-grid">
@@ -160,7 +161,10 @@ function analysisContext(analysis) {
             <div class="archive-card-title"><strong>{{ analysis.filename }}</strong><span>{{ dateLabel(analysis.created_at) }}</span></div>
             <div class="archive-card-context"><span><i>⌂</i>{{ analysisContext(analysis).project }}</span><span><i>⌖</i>{{ analysisContext(analysis).borehole }}</span><span><i>↕</i>{{ analysisContext(analysis).depth }}</span></div>
             <div v-if="analysisRuns(analysis).length" class="archive-core-strip"><span>{{ tr('НАЙДЕННЫЕ УЧАСТКИ', 'TOPILGAN BO‘LAKLAR') }}</span><div><img v-for="run in analysisRuns(analysis).slice(0, 4)" :key="run.id" :src="`${apiUrl}${run.image_url}`" :alt="tr(`Участок керна ${run.sort_order + 1}`, `Kern bo‘lagi ${run.sort_order + 1}`)" /><small v-if="analysisRuns(analysis).length > 4">+{{ analysisRuns(analysis).length - 4 }}</small></div></div>
-            <div class="archive-card-footer"><span><b>⌗</b>{{ analysisRuns(analysis).length }} {{ plural(analysisRuns(analysis).length, 'участок керна', 'участка керна', 'участков керна', 'kern bo‘lagi') }}</span><span><b>⌁</b>{{ analysis.ocr_results?.depth_labels?.length || 0 }} {{ plural(analysis.ocr_results?.depth_labels?.length || 0, 'отметка глубины', 'отметки глубины', 'отметок глубины', 'chuqurlik belgisi') }}</span></div>
+            <div class="archive-card-footer">
+              <span><b>⌗</b>{{ analysisRuns(analysis).length }} {{ plural(analysisRuns(analysis).length, 'участок керна', 'участка керна', 'участков керна', 'kern bo‘lagi') }}</span>
+              <span v-if="analysisRuns(analysis).length"><b>↕</b>{{ tr('Глубина указана', 'Chuqurlik kiritilgan') }} {{ analysisContext(analysis).depthCount }} / {{ analysisRuns(analysis).length }}</span>
+            </div>
           </div>
         </button>
       </div>

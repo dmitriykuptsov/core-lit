@@ -1,8 +1,8 @@
 # CoreLit
 
 CoreLit is a geological core image workspace for uploading core-box photos,
-detecting trays and continuous core runs, reading depth markings, and reviewing
-the extracted runs and length estimates.
+detecting trays and continuous core runs, entering depths, and reviewing
+length estimates and lithology predictions.
 
 ## Start locally
 
@@ -96,20 +96,20 @@ For updates, deploy the changed source files and rerun
 ## Image pipeline
 
 1. Flask stores the uploaded image and creates an analysis record.
-2. Celery reads visible depth markings with Tesseract OCR.
-3. A YOLO11 instance segmentation model predicts the tray mask and each whole
-   core-run mask. A fractured but continuous run is labeled as one instance.
-4. CoreLit saves each mask-isolated run crop and reports its pixel length along
+2. The Celery worker runs YOLO11 instance segmentation to detect the tray and
+   each whole core run. A fractured but continuous run is labeled as one instance.
+3. CoreLit saves each mask-isolated run crop and reports its pixel length along
    the mask's major axis. It converts that to millimetres only when
    `CORE_MM_PER_PIXEL` is calibrated for the image setup.
-5. The review screen shows the core crops and OCR readings. Depth markers are
-   assigned to runs by image order when enough labels are found; verify those
-   readings before using them.
+4. Enter the start and end depth in metres for each run and save its measurements.
+   You can also enter the measured length in millimetres.
+5. Run lithology classification or add intervals manually. If you classified a
+   run before entering its depths, saving both depths maps the stored predictions
+   to intervals. The analysis API returns predictions in `lithology_predictions`.
 
-The previous vendor code, reference CSV, and equal-width slicing logic have
-been removed. Training images are supplied separately. Until a segmentation
-checkpoint is installed, uploads are saved and OCR is available, while core
-segmentation reports that it is awaiting the model.
+Training images are supplied separately. If the segmentation checkpoint is
+missing, the image stays in the archive. Install the checkpoint and retry
+segmentation from the review screen.
 
 ## Train and install a model
 

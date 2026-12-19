@@ -74,7 +74,6 @@ const messagesUz = {
   'Скважина не найдена.': 'Quduq topilmadi.',
   'Выберите корректный проект и идентификатор скважины.': 'To‘g‘ri loyiha va quduq identifikatorini tanlang.',
   'Выбранная скважина относится к другому проекту.': 'Tanlangan quduq boshqa loyihaga tegishli.',
-  'Не удалось запустить OCR:': 'OCR ishga tushmadi:',
   'Не удалось сегментировать керн:': 'Kernni segmentlab bo‘lmadi:',
   'Не удалось классифицировать литологию:': 'Litologiyani tasniflab bo‘lmadi:',
   'Не найдены веса сегментации керна:': 'Kern segmentatsiyasi modeli og‘irliklari topilmadi:',
@@ -99,7 +98,6 @@ export function localizeMessage(message) {
   const value = String(message)
   if (value.startsWith('Набор данных не готов к обучению:')) return 'Ma’lumotlar to‘plami o‘qitishga tayyor emas. Papkalar va belgilarni tekshiring.'
   if (value.startsWith('Для этой модели эпохи должны быть от')) return 'Ushbu model uchun epoch va batch qiymatlari ruxsat etilgan chegaradan tashqarida.'
-  if (value.startsWith('Не удалось запустить OCR:')) return 'OCR ishga tushmadi. Chuqurlik belgilarini qo‘lda tekshirishingiz mumkin.'
   if (value.startsWith('Не удалось сегментировать керн:')) return 'Kernni segmentlashda xatolik yuz berdi. Rasm va model sozlamalarini tekshirib, qayta urinib ko‘ring.'
   if (value.startsWith('Не удалось классифицировать литологию:')) return 'Litologiyani tasniflashda xatolik yuz berdi. Model va tasvirni tekshiring.'
   let modelMatch = value.match(/^Не найдены веса сегментации керна: (.+?)\. Обучите модель командой (.+?) и поместите туда файл best\.pt\.$/)
