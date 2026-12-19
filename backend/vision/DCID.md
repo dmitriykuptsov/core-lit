@@ -66,9 +66,12 @@ python -m vision.train_lithology ../training_data/DCID-512-35 \
 Use `--device mps` on a supported Apple Silicon Mac, `--device cuda` on an
 NVIDIA machine, or `--device cpu` to force CPU training. If omitted, the
 trainer selects CUDA, then MPS, then CPU. Start with batch size 4; increase it
-if memory allows. The best validation checkpoint is written to
-`model_weights/lithology-dcid35.pt`; the repository-provided test split is
-used only for the final reported test accuracy. Training may download the
+if memory allows. The trainer prints setup details, progress every 25 batches,
+validation progress, and estimated time remaining. It saves the best checkpoint
+after each completed validation epoch to `model_weights/lithology-dcid35.pt`,
+so an interruption after an epoch does not discard completed work. The
+repository-provided test split is used only for the final reported test
+accuracy. Training may download the
 ImageNet ResNet-50 initialization the first time it runs. If that download is
 unavailable, the script logs a warning and trains from random initialization.
 
