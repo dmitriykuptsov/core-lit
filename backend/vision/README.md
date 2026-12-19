@@ -66,10 +66,18 @@ pixels, batch size `1`, zero data-loader workers, no image cache) suit machines
 with limited memory. Override the base model with `CORE_BASE_MODEL` or set
 `--device` to `0`, `cpu`, or `mps`.
 
-The worker loads `/models/core-runs.pt` by default. Set
-`CORE_SEGMENTATION_MODEL` to use a different checkpoint. A physical length in
+The worker loads `/models/core-runs.pt` by default in a local Python setup.
+Docker Compose points `CORE_SEGMENTATION_MODEL` at `/models/best.pt` by default
+to use a checkpoint saved directly into `model_weights/`. Override
+`CORE_SEGMENTATION_MODEL` if needed. A physical length in
 millimetres is returned only when `CORE_MM_PER_PIXEL` has been calibrated for
 the image setup. Otherwise CoreLit reports mask-axis length in pixels.
+
+## DCID lithology classifier
+
+See [DCID.md](DCID.md) for the dataset license, download layout, training, and
+inference workflow. The classifier uses the 512-pixel, 35-class DCID set and
+stores top-three image-level predictions for each extracted core run.
 
 ## Ultralytics licensing
 
