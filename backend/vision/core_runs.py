@@ -148,7 +148,7 @@ def extract_core_runs(image_path, output_dir, model_path=None):
     return tray_box, detected
 
 
-def train_model(dataset_yaml, output_dir, epochs=100, image_size=1024, batch=-1, device=None):
+def train_model(dataset_yaml, output_dir, epochs=100, image_size=640, batch=1, device=None, workers=0):
     """Fine-tune the pretrained YOLO11 segmentation model on a labeled dataset."""
     try:
         from ultralytics import YOLO
@@ -158,7 +158,8 @@ def train_model(dataset_yaml, output_dir, epochs=100, image_size=1024, batch=-1,
     model = YOLO(os.getenv("CORE_BASE_MODEL", "yolo11n-seg.pt"))
     options = {
         "data": str(dataset_yaml), "epochs": epochs, "imgsz": image_size,
-        "batch": batch, "project": str(output_dir), "name": "core-runs",
+        "batch": batch, "workers": workers, "cache": False,
+        "project": str(output_dir), "name": "core-runs",
         "exist_ok": True, "patience": 20,
     }
     if device:

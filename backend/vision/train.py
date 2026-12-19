@@ -14,8 +14,9 @@ def main():
     parser.add_argument("dataset", help="Path to an Ultralytics segmentation dataset YAML")
     parser.add_argument("--output", default="/models", help="Directory for the deployable checkpoint")
     parser.add_argument("--epochs", type=int, default=100)
-    parser.add_argument("--imgsz", type=int, default=1024)
-    parser.add_argument("--batch", type=int, default=-1)
+    parser.add_argument("--imgsz", type=int, default=640)
+    parser.add_argument("--batch", type=int, default=1)
+    parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--device", default=None, help="Ultralytics device, for example 0, cpu, or mps")
     args = parser.parse_args()
 
@@ -31,7 +32,7 @@ def main():
         parser.error("Dataset classes must be ordered exactly as: names: [tray, core_run]")
 
     output = Path(args.output)
-    train_model(dataset_path, output, args.epochs, args.imgsz, args.batch, args.device)
+    train_model(dataset_path, output, args.epochs, args.imgsz, args.batch, args.device, args.workers)
     best = output / "core-runs" / "weights" / "best.pt"
     if not best.is_file():
         raise SystemExit(f"Training finished without a best checkpoint at {best}")
