@@ -6,7 +6,7 @@ from io import BytesIO
 from pathlib import Path
 
 from celery import Celery
-from flask import Flask, abort, jsonify, request, send_file
+from flask import Flask, abort, current_app, jsonify, request, send_file
 from flask_cors import CORS
 from flask_migrate import Migrate
 from openpyxl import Workbook
@@ -79,7 +79,7 @@ def ensure_model_registry():
                     try:
                         managed_path = store_checkpoint(checkpoint, artifact_id)
                     except OSError:
-                        app.logger.exception("Could not archive the pre-existing %s model checkpoint", model_type)
+                        current_app.logger.exception("Could not archive the pre-existing %s model checkpoint", model_type)
                         continue
                     db.session.add(ModelArtifact(
                         id=artifact_id,
@@ -175,16 +175,15 @@ def create_app():
     CORS(app, resources={r"/api/*": {"origins": cors_origins or "*"}})
     db.init_app(app)
     migrate.init_app(app, db)
-    Path(app.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
-    with app.app_context():
-        # Create missing tables for first-run deployments; additive upgrades below cover existing DBs.
-        db.create_all()
-        LithologyClass.__table__.create(bind=db.engine, checkfirst=True)
-        TrainingJob.__table__.create(bind=db.engine, checkfirst=True)
-        ModelArtifact.__table__.create(bind=db.engine, checkfirst=True)
-        ensure_core_metadata_schema()
-        seed_common_lithologies()
-        ensure_model_registry()
+    # Production workers start after the API initializes shared storage.
+    # The inference worker has a read-only model mount and cannot take the registry write lock.
+    if os.getenv("CORELIT_INITIALIZE_STORAGE", "1") == "1":
+        Path(app.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
+        with app.app_context():
+            db.create_all()
+            ensure_core_metadata_schema()
+            seed_common_lithologies()
+            ensure_model_registry()
 
     @app.get("/api/health")
     def health():

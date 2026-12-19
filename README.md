@@ -35,40 +35,40 @@ checkpoints and training data. Point the domain's DNS `A` record
 ports 22, 80, and 443 in the DigitalOcean firewall (and UDP 443 if you want
 HTTP/3).
 
-From your local checkout, copy the setup script to the droplet and run it over
-SSH:
+On the droplet, open the CoreLit directory. If you received a production
+archive, extract it in your home directory with
+`tar -xzf core-lit-production.tar.gz` first. Install Docker once on a fresh
+Ubuntu host. Skip the installation if Docker Engine and Compose are available.
 
 ```sh
-scp scripts/setup_docker_droplet.sh <ssh-user>@<droplet-ip>:/tmp/
-ssh <ssh-user>@<droplet-ip> 'sudo bash /tmp/setup_docker_droplet.sh'
+cd ~/core-lit
+bash scripts/setup_docker_droplet.sh
 ```
 
-The script installs Git, Docker Engine, Buildx, and the Compose plugin from
-Docker's official Ubuntu package repository. Clone the application, create the
-production environment file, and set two different long random hexadecimal
-passwords:
+If the installer added you to the Docker group, reconnect over SSH first.
+For segmentation, use `model_weights/best.pt`. To enable lithology predictions,
+place `lithology-dcid35.pt` in the same directory or train it later in the UI.
+Start the application from an interactive SSH session.
 
 ```sh
-git clone <your-corelit-repository-url>
-cd core-lit
-cp .env.production.example .env.production
-nano .env.production
+cd ~/core-lit
+bash scripts/start_production.sh
 ```
 
-Before starting the stack, replace the Caddy password hash in
-`.env.production`. Generate it with:
+On first launch, choose the browser password for `corelit-admin`. The script
+stores its hash and two generated MySQL passwords in a private
+`.env.production` file. Keep this file with your backups. If you already have
+a production database, restore its matching `.env.production` before starting.
+The script reuses existing settings on every subsequent launch.
+
+For manual setup, use `.env.production.example` as a template and replace both
+MySQL passwords with separate values from `openssl rand -hex 32`. Generate the
+web password hash with `docker run --rm -it caddy:2-alpine caddy hash-password`
+and enclose the result in single quotes in `CADDY_BASIC_AUTH_HASH`. With
+`.env.production` configured, the equivalent launch command is
 
 ```sh
-docker run --rm -it caddy:2-alpine caddy hash-password
-```
-
-It reads the password without echoing it. Paste the output as a single-quoted
-`CADDY_BASIC_AUTH_HASH` value. Caddy's HTTP Basic Auth protects the UI and API
-with one login while the app's own account system is not available. Then start
-the stack:
-
-```sh
-docker compose --env-file .env.production -f docker-compose.production.yml up -d --build
+docker compose --env-file .env.production -f docker-compose.production.yml up -d --build --wait
 ```
 
 The frontend and API are served behind Caddy. Caddy requests and renews the
@@ -79,20 +79,19 @@ certificate. MySQL and Redis are private to the Docker network. Uploaded images,
 training datasets, checkpoints, database data, and Caddy certificates are kept
 in persistent volumes or the `training_data/` and `model_weights/` folders.
 
-Check service startup and logs with:
+Open <https://core-lit.stragebit.io> and sign in. The API health check
+prompts for the same password and should return `{"status":"ok"}`. Use
+the following commands to inspect the stack and recent logs.
 
 ```sh
 docker compose --env-file .env.production -f docker-compose.production.yml ps
-docker compose --env-file .env.production -f docker-compose.production.yml logs -f api caddy
+curl -fsS --user corelit-admin https://core-lit.stragebit.io/api/health
+docker compose --env-file .env.production -f docker-compose.production.yml logs --tail=80 api caddy worker training-worker
 ```
 
-Python, OCR, and model dependencies are installed in the application image
-during its build.
-
-`model_weights/` is excluded from Git. If you already have trained checkpoints,
-copy them from your workstation to the droplet's `core-lit/model_weights/`
-folder before starting the stack. Otherwise, train a model from the UI after
-installing its dataset ZIP.
+For updates, deploy the changed source files and rerun
+`bash scripts/start_production.sh` from the same directory. Keep the existing
+`.env.production`, `model_weights/`, `training_data/` and Docker volumes.
 
 ## Image pipeline
 
@@ -108,7 +107,7 @@ installing its dataset ZIP.
    readings before using them.
 
 The previous vendor code, reference CSV, and equal-width slicing logic have
-been removed. No trained checkpoint or training images are bundled. Until a
+been removed. Training images are supplied separately. Until a segmentation
 checkpoint is installed, uploads are saved and OCR is available, while core
 segmentation reports that it is awaiting the model.
 

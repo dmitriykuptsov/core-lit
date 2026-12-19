@@ -6,6 +6,7 @@ services:
       args:
         VITE_API_URL: ""
     image: corelit-frontend:production
+    pull_policy: build
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
@@ -16,6 +17,7 @@ services:
   api:
     image: corelit-backend:production
     build: ./backend
+    pull_policy: build
     restart: unless-stopped
     init: true
     command: gunicorn --bind 0.0.0.0:5000 --worker-class gthread --workers 1 --threads 4 --timeout 1800 --access-logfile - --error-logfile - app:app
@@ -53,11 +55,12 @@ services:
 
   worker:
     image: corelit-backend:production
-    build: ./backend
+    pull_policy: never
     restart: unless-stopped
     init: true
     command: celery -A app.celery worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-1}
     environment:
+      CORELIT_INITIALIZE_STORAGE: "0"
       DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
       CELERY_BROKER_URL: redis://redis:6379/0
       UPLOAD_DIR: /data/uploads
@@ -81,11 +84,12 @@ services:
 
   training-worker:
     image: corelit-backend:production
-    build: ./backend
+    pull_policy: never
     restart: unless-stopped
     init: true
     command: celery -A app.celery worker --loglevel=info --queues=training --concurrency=1
     environment:
+      CORELIT_INITIALIZE_STORAGE: "0"
       DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
       CELERY_BROKER_URL: redis://redis:6379/0
       TRAINING_DATA_DIR: /data/training_data

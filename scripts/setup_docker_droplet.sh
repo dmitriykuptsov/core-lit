@@ -47,7 +47,7 @@ fi
 log "Installing Git and tools needed to configure Docker's official package repository."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl git gnupg unzip
+apt-get install -y ca-certificates curl git gnupg openssl unzip
 
 log "Adding Docker's official Ubuntu repository ($CODENAME, $ARCHITECTURE)."
 install -m 0755 -d /etc/apt/keyrings
@@ -83,5 +83,5 @@ docker --version
 docker compose version
 docker buildx version
 
-log "Setup complete. For DigitalOcean deployment, configure .env.production and run: docker compose --env-file .env.production -f docker-compose.production.yml up -d --build"
+log "Setup complete. From the CoreLit directory, run: bash scripts/start_production.sh"
 log "Docker group access is root-equivalent; only add trusted users to that group."
