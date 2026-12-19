@@ -47,7 +47,7 @@ fi
 log "Installing Git and tools needed to configure Docker's official package repository."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl git gnupg openssl unzip
+apt-get install -y ca-certificates curl git gnupg openssl procps unzip
 
 log "Adding Docker's official Ubuntu repository ($CODENAME, $ARCHITECTURE)."
 install -m 0755 -d /etc/apt/keyrings
