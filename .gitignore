@@ -1,0 +1,13 @@
+.DS_Store
+.env
+.env.production
+/dist/core-lit-production.tar.gz
+frontend/node_modules/
+frontend/dist/
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+backend/migrations/versions/__pycache__/
+model_weights/
+training_data/*
+!training_data/.gitignore

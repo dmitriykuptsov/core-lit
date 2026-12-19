@@ -1,0 +1,15 @@
+# Both Vite development and production builds install their own dependencies.
+**
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!nginx.conf
+!src/
+!src/**
+!public/
+!public/**
+**/node_modules
+**/.env*
+**/*.pt
+**/*.zip

@@ -1,0 +1,7 @@
+# Keep local Python environments, uploads and training artifacts out of the image.
+**
+!requirements.txt
+!*.py
+!vision/
+vision/*
+!vision/*.py
