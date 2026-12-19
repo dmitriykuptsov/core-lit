@@ -1,41 +1,91 @@
 <script setup>
-const props = defineProps({ interval: { type: Object, required: true }, index: { type: Number, required: true } })
+import { computed, ref } from 'vue'
+import { locale, tr } from '../i18n/index.js'
+import { translateCategory, translateLithology } from '../i18n/ru.js'
+
+const props = defineProps({
+  interval: { type: Object, required: true },
+  index: { type: Number, required: true },
+  lithologyClasses: { type: Array, default: () => [] },
+})
 const emit = defineEmits(['update'])
-const lithologyOptions = [
-  'Sandstone', 'Siltstone', 'Mudstone', 'Shale', 'Claystone', 'Conglomerate', 'Breccia',
-  'Limestone', 'Dolostone', 'Chert', 'Coal', 'Evaporite', 'Granite', 'Diorite', 'Gabbro',
-  'Basalt', 'Andesite', 'Rhyolite', 'Tuff', 'Schist', 'Gneiss', 'Quartzite', 'Marble',
-]
+const customMode = ref(false)
+const catalogClasses = computed(() => props.lithologyClasses || [])
+const categories = computed(() => {
+  const grouped = new Map()
+  for (const item of catalogClasses.value) {
+    if (!grouped.has(item.category)) grouped.set(item.category, [])
+    grouped.get(item.category).push(item)
+  }
+  return [...grouped.entries()].map(([name, classes]) => ({
+    name,
+    label: locale.value === 'uz' ? classes[0]?.category_uz || translateCategory(name) : classes[0]?.category_ru || translateCategory(name),
+    classes,
+  }))
+})
+const isCatalogClass = computed(() => catalogClasses.value.some((item) => item.name === props.interval.lithology))
+const selectedClass = computed(() => customMode.value ? '__custom__' : isCatalogClass.value ? props.interval.lithology : '__current__')
 
 function update(field, event) {
-  const value = event.target.type === 'number' ? Number(event.target.value) : event.target.value
+  const value = event.target.type === 'number'
+    ? (event.target.value === '' ? '' : Number(event.target.value))
+    : event.target.value
   emit('update', { id: props.interval.id, field, value })
 }
 
+function selectLithology(event) {
+  const value = event.target.value
+  customMode.value = value === '__custom__'
+  if (value !== '__custom__' && value !== '__current__') {
+    emit('update', { id: props.interval.id, field: 'lithology', value })
+  }
+}
+
+function shownDepth(value) {
+  return value === '' || value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(2)
+}
+
+function displayDescription(value, lithology) {
+  if (!value) return ''
+  const text = String(value)
+  const isModelDescription = text.startsWith('DCID-35 image classifier labeled this interval ') || text.startsWith('Классификатор изображений DCID-35 определил этот интервал как ')
+  if (!isModelDescription) return value
+  const name = translateLithology(lithology || text.split(/[«»]/)[1] || '')
+  const hasHint = text.includes('Confirm the visual characteristics') || text.includes('Проверьте визуальные признаки')
+  if (locale.value === 'uz') {
+    return `DCID-35 tasvir tasniflagichi ushbu intervalni «${name}» deb aniqladi.${hasHint ? ' Vizual belgilarni tekshiring va zarur bo‘lsa tavsifni tahrirlang.' : ''}`
+  }
+  return `Классификатор изображений DCID-35 определил этот интервал как «${name}».${hasHint ? ' Проверьте визуальные признаки и при необходимости отредактируйте описание.' : ''}`
+}
 </script>
 
 <template>
   <article class="interval-card">
-    <div class="interval-title"><span class="interval-index">{{ String(index + 1).padStart(2, '0') }}</span>
-      <span class="depth-range">{{ Number(interval.depth_from).toFixed(2) }} — {{ Number(interval.depth_to).toFixed(2) }} m</span>
-      <span v-if="interval.corrected" class="edited-tag">EDITED</span>
-      <span v-else-if="interval.confidence != null" class="confidence">{{ Math.round(interval.confidence * 100) }}%</span>
+    <div class="interval-title">
+      <span class="interval-index">{{ String(index + 1).padStart(2, '0') }}</span>
+      <span class="depth-range">{{ shownDepth(interval.depth_from) }} — {{ shownDepth(interval.depth_to) }} {{ tr('м', 'm') }}</span>
+      <span v-if="interval.corrected" class="edited-tag">{{ tr('ИЗМЕНЕНО', 'O‘ZGARTIRILDI') }}</span>
+      <span v-else-if="interval.confidence != null" class="confidence">{{ Math.round(interval.confidence * 100) }}% · {{ tr('МОДЕЛЬ', 'MODEL') }}</span>
     </div>
     <div class="depth-inputs">
-      <label>FROM (m)<input type="number" min="0" step="0.01" :value="interval.depth_from" @input="update('depth_from', $event)" /></label>
+      <label>{{ tr('ОТ', 'DAN') }} ({{ tr('м', 'm') }})<input type="number" min="0" step="0.01" :value="interval.depth_from" @input="update('depth_from', $event)" /></label>
       <span>→</span>
-      <label>TO (m)<input type="number" min="0" step="0.01" :value="interval.depth_to" @input="update('depth_to', $event)" /></label>
+      <label>{{ tr('ДО', 'GACHA') }} ({{ tr('м', 'm') }})<input type="number" min="0" step="0.01" :value="interval.depth_to" @input="update('depth_to', $event)" /></label>
     </div>
-    <label class="field-label">LITHOLOGY
-      <select class="lithology-select" :value="interval.lithology" @change="update('lithology', $event)">
-        <optgroup v-if="!lithologyOptions.includes(interval.lithology)" label="Detected model label"><option :value="interval.lithology">{{ interval.lithology }}</option></optgroup>
-        <option v-for="option in lithologyOptions" :key="option" :value="option">{{ option }}</option>
+    <label class="field-label">{{ tr('КЛАСС ЛИТОЛОГИИ', 'LITOLOGIYA SINFI') }}
+      <select class="lithology-select" :value="selectedClass" @change="selectLithology">
+        <option v-if="!isCatalogClass" value="__current__">{{ tr('Текущий класс / прогноз модели:', 'Joriy sinf / model bashorati:') }} {{ translateLithology(interval.lithology) }}</option>
+        <optgroup v-for="category in categories" :key="category.name" :label="category.label">
+          <option v-for="item in category.classes" :key="item.id" :value="item.name">{{ (locale === 'uz' ? item.name_uz : item.name_ru) || translateLithology(item.name) }}</option>
+        </optgroup>
+        <option value="__custom__">{{ tr('Другое / ввести свой класс…', 'Boshqa / sinfni o‘zingiz kiriting…') }}</option>
       </select>
+      <input v-if="customMode" class="lithology-custom-input" type="text" :value="interval.lithology" :placeholder="tr('Введите класс литологии', 'Litologiya sinfini kiriting')" @input="update('lithology', $event)" />
     </label>
-    <label class="field-label">LITHOLOGICAL DESCRIPTION<textarea rows="3" :value="interval.description" placeholder="Describe grain size, colour, texture, structures…" @input="update('description', $event)"></textarea></label>
+    <label class="field-label">{{ tr('ОПИСАНИЕ ЛИТОЛОГИИ', 'LITOLOGIYA TAVSIFI') }}<textarea rows="3" :value="displayDescription(interval.description, interval.lithology)" :placeholder="tr('Укажите размер зёрен, цвет, текстуру и структуры…', 'Donalar o‘lchami, rangi, teksturasi va tuzilishini tavsiflang…')" @input="update('description', $event)"></textarea></label>
     <div v-if="interval.predicted_lithology || interval.predicted_description" class="model-output">
-      <span>ORIGINAL MODEL PREDICTION</span>
-      <p><b>{{ interval.predicted_lithology || 'Lithology not provided' }}</b><span v-if="interval.predicted_description"> · {{ interval.predicted_description }}</span></p>
+      <span>{{ tr('ИСХОДНЫЙ ПРОГНОЗ МОДЕЛИ', 'MODELNING DASTLABKI BASHORATI') }}</span>
+      <p><b>{{ translateLithology(interval.predicted_lithology) || tr('Литология не указана', 'Litologiya ko‘rsatilmagan') }}</b><span v-if="interval.predicted_description"> · {{ displayDescription(interval.predicted_description, interval.predicted_lithology) }}</span></p>
     </div>
   </article>
 </template>

@@ -1,21 +1,24 @@
 <script setup>
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { localizeMessage, tr } from '../i18n/index.js'
 
 defineProps({ uploading: Boolean, error: { type: String, default: '' } })
 const emit = defineEmits(['upload', 'upload-error'])
 const file = ref(null)
 const preview = ref('')
 const dragOver = ref(false)
-const fileSize = computed(() => file.value ? `${(file.value.size / 1024 / 1024).toFixed(1)} MB` : '')
+const fileSize = computed(() => file.value ? `${(file.value.size / 1024 / 1024).toFixed(1)} МБ` : '')
+const canPreview = computed(() => preview.value && !/\.tiff?$/i.test(file.value?.name || ''))
 
 function chooseFile(candidate) {
   if (!candidate) return
-  if (!candidate.type.startsWith('image/')) {
-    emit('upload-error', 'Choose an image file to continue.')
+  const validImage = candidate.type.startsWith('image/') || /\.(jpe?g|png|tiff?)$/i.test(candidate.name)
+  if (!validImage) {
+    emit('upload-error', 'Выберите изображение в формате JPG, PNG или TIFF.')
     return
   }
   if (candidate.size > 25 * 1024 * 1024) {
-    emit('upload-error', 'Image must be smaller than 25 MB.')
+    emit('upload-error', 'Размер изображения не должен превышать 25 МБ.')
     return
   }
   if (preview.value) URL.revokeObjectURL(preview.value)
@@ -36,41 +39,88 @@ function removeFile() {
   emit('upload-error', '')
 }
 
+function submit() {
+  if (file.value && !uploading) emit('upload', file.value)
+}
+
 onBeforeUnmount(() => {
   if (preview.value) URL.revokeObjectURL(preview.value)
 })
 </script>
 
 <template>
-  <section class="upload-view">
-    <section class="intro">
-      <div class="eyebrow"><span></span> GEOLOGICAL CORE WORKSPACE</div>
-      <h1>From core box<br /><em>to core log.</em></h1>
-      <p class="lede">Upload a photograph of your core box to detect and review each extracted core.</p>
-    </section>
-    <section class="workspace" aria-label="Core photo upload">
-      <div class="section-heading">
-        <div><div class="step-label">STEP 01 <span>—</span> IMAGE</div><h2>Upload core photo</h2></div>
-        <span class="format-note">JPG, PNG, TIFF <b>·</b> Up to 25 MB</span>
+  <section class="upload-page">
+    <div class="upload-intro">
+      <div class="eyebrow"><span></span> {{ tr('АНАЛИЗ ИЗОБРАЖЕНИЯ КЕРНА', 'KERN TASVIRINI TAHLIL QILISH') }}</div>
+      <h1>{{ tr('Что скрывает', 'Kern qutisining') }}<br /><em>{{ tr('ящик керна.', 'ichida nima bor?') }}</em></h1>
+      <p>{{ tr('Загрузите снимок ящика. CoreLit определит его границы, выделит непрерывные участки керна и распознает видимые отметки глубины.', 'Kern qutisining rasmini yuklang. CoreLit uning chegaralarini aniqlaydi, yaxlit kern bo‘laklarini ajratadi va ko‘rinib turgan chuqurlik belgilarini taniydi.') }}</p>
+      <div class="capability-list" :aria-label="tr('Возможности распознавания', 'Aniqlash imkoniyatlari')">
+        <span><b>01</b> {{ tr('Маски ящика и керна', 'Quti va kern maskalari') }}</span>
+        <span><b>02</b> {{ tr('Распознавание глубины', 'Chuqurlikni aniqlash') }}</span>
+        <span><b>03</b> {{ tr('Оценка длины', 'Uzunlikni baholash') }}</span>
       </div>
-      <label v-if="!preview" class="dropzone" :class="{ 'is-over': dragOver }"
-        @dragover.prevent="dragOver = true" @dragleave.prevent="dragOver = false"
+    </div>
+
+    <section class="upload-panel" :aria-label="tr('Загрузка снимка ящика керна', 'Kern qutisi rasmini yuklash')">
+      <div class="upload-panel-head">
+        <div><span class="section-kicker">{{ tr('НОВЫЙ АНАЛИЗ', 'YANGI TAHLIL') }}</span><h2>{{ tr('Загрузите снимок ящика', 'Quti rasmini yuklang') }}</h2></div>
+        <span class="format-pill">JPG · PNG · TIFF <i>{{ tr('до 25 МБ', '25 MB gacha') }}</i></span>
+      </div>
+
+      <label v-if="!file" class="upload-drop" :class="{ 'is-dragging': dragOver }"
+        @dragenter.prevent="dragOver = true" @dragover.prevent="dragOver = true"
+        @dragleave.prevent="dragOver = false"
         @drop.prevent="dragOver = false; chooseFile($event.dataTransfer.files?.[0])">
         <input type="file" accept="image/jpeg,image/png,image/tiff,.tif,.tiff" @change="onInput" />
-        <span class="upload-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 15v4a1 1 0 001 1h14a1 1 0 001-1v-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-        <strong>Drop your core box photo here</strong>
-        <span class="drop-hint">or <u>browse files</u> on your device</span>
-        <span class="drop-foot"><span>◎</span> For best results, photograph the full box from directly above</span>
+        <div class="drop-art" aria-hidden="true">
+          <div class="tray-art">
+            <span class="tray-rail"></span>
+            <span class="core-stick stick-one"></span><span class="core-stick stick-two"></span>
+            <span class="core-stick stick-three"></span><span class="core-stick stick-four"></span>
+            <span class="tray-rail rail-bottom"></span>
+          </div>
+          <span class="drop-plus">＋</span>
+        </div>
+        <strong>{{ tr('Перетащите сюда снимок ящика керна', 'Kern qutisi rasmini shu yerga tashlang') }}</strong>
+        <span class="drop-secondary">{{ tr('или', 'yoki') }} <u>{{ tr('выберите файл', 'faylni tanlang') }}</u></span>
+        <span class="drop-tip"><span class="tip-icon">↗</span> {{ tr('Для точного выделения снимите ящик целиком и прямо спереди.', 'Aniq ajratish uchun qutini to‘liq va ro‘parasidan suratga oling.') }}</span>
       </label>
-      <div v-else class="preview-card">
-        <img :src="preview" alt="Selected core box photograph" />
-        <div class="preview-meta"><div><strong>{{ file.name }}</strong><span>{{ fileSize }} · Ready to analyze</span></div><button class="text-button" @click="removeFile">Remove image</button></div>
+
+      <div v-else class="selected-image">
+        <div class="selected-image-stage">
+          <img v-if="canPreview" :src="preview" :alt="tr('Предпросмотр выбранного ящика керна', 'Tanlangan kern qutisi rasmini ko‘rish')" />
+          <div v-else class="file-preview-placeholder"><span>TIFF</span><strong>{{ tr('Изображение готово к загрузке', 'Rasm yuklashga tayyor') }}</strong></div>
+          <span class="image-ready"><i></i> {{ tr('ГОТОВО', 'TAYYOR') }}</span>
+        </div>
+        <div class="selected-image-meta">
+          <div class="selected-file-icon">▧</div>
+          <div class="selected-file-copy"><strong>{{ file.name }}</strong><span>{{ fileSize }} <b>·</b> {{ tr('Готово к распознаванию', 'Aniqlashga tayyor') }}</span></div>
+          <button class="remove-image" type="button" :disabled="uploading" @click="removeFile">{{ tr('Удалить', 'O‘chirish') }}</button>
+        </div>
       </div>
-      <p v-if="error" class="error-message" role="alert">{{ error }}</p>
-      <div class="actions">
-        <button class="primary-button" :disabled="!file || uploading" @click="emit('upload', file)"><span v-if="uploading" class="spinner"></span>{{ uploading ? 'Uploading…' : 'Extract core slices' }}<span v-if="!uploading">↗</span></button>
-        <span class="secure-note"><span>⌑</span> Your images stay in your workspace</span>
+
+      <p v-if="error" class="upload-error" role="alert"><span>!</span>{{ localizeMessage(error) }}</p>
+
+      <div class="upload-actions">
+        <button class="run-button" :disabled="!file || uploading" @click="submit">
+          <span v-if="uploading" class="spinner"></span>
+          <span>{{ uploading ? tr('Загрузка изображения…', 'Rasm yuklanmoqda…') : tr('Распознать керн', 'Kernni aniqlash') }}</span>
+          <span v-if="!uploading" class="button-arrow">↗</span>
+        </button>
+        <div class="privacy-note"><span>◈</span><span><b>{{ tr('Личное рабочее пространство', 'Shaxsiy ish maydoni') }}</b><small>{{ tr('Изображения сохраняются вместе с анализом.', 'Rasmlar tahlil bilan birga saqlanadi.') }}</small></span></div>
       </div>
+      <div class="upload-footnote"><span>◎</span> {{ tr('Поддерживаются файлы JPEG, PNG и TIFF', 'JPEG, PNG va TIFF fayllari qo‘llab-quvvatlanadi') }}</div>
     </section>
+
+    <div class="upload-workflow">
+      <div class="workflow-title"><span class="live-indicator"></span> {{ tr('ЭТАПЫ АНАЛИЗА', 'TAHLIL BOSQICHLARI') }}</div>
+      <div class="workflow-items">
+        <div class="workflow-item"><span class="workflow-number">01</span><span><b>{{ tr('Загрузка', 'Yuklash') }}</b><small>{{ tr('Снимок ящика целиком', 'Qutining to‘liq surati') }}</small></span></div>
+        <span class="workflow-arrow">→</span>
+        <div class="workflow-item"><span class="workflow-number">02</span><span><b>{{ tr('Распознавание', 'Aniqlash') }}</b><small>{{ tr('Маски ящика и участков керна', 'Quti va kern bo‘laklari maskalari') }}</small></span></div>
+        <span class="workflow-arrow">→</span>
+        <div class="workflow-item"><span class="workflow-number">03</span><span><b>{{ tr('Проверка', 'Tekshirish') }}</b><small>{{ tr('Глубина и длина', 'Chuqurlik va uzunlik') }}</small></span></div>
+      </div>
+    </div>
   </section>
 </template>

@@ -1,10 +1,11 @@
+import os
 import re
 from pathlib import Path
 
 import cv2
 from PIL import Image
 
-from models import Analysis, CoreSegment, db
+from models import Analysis, CoreSegment, LithologyInterval, db
 
 
 DEPTH_RANGE = re.compile(r"(?<!\d)(\d+(?:[.,]\d+)?)\s*(?:-|–|—|to)\s*(\d+(?:[.,]\d+)?)(?!\d)", re.I)
@@ -137,7 +138,7 @@ def _assign_depth_markers(core_runs, ocr_result):
 
 
 def register_tasks(celery, flask_app):
-    """Register YOLO core-run segmentation and the existing lithology placeholder."""
+    """Register core-run segmentation and the DCID lithology classifier."""
 
     class FlaskContextTask(celery.Task):
         def __call__(self, *args, **kwargs):
@@ -158,7 +159,7 @@ def register_tasks(celery, flask_app):
         image = cv2.imread(analysis.image_path)
         if image is None:
             analysis.status = "failed"
-            analysis.error = "The uploaded image could not be read."
+            analysis.error = "Не удалось прочитать загруженное изображение."
             db.session.commit()
             return {"status": analysis.status}
 
@@ -166,7 +167,7 @@ def register_tasks(celery, flask_app):
         try:
             ocr_result = read_box_markings(image, (0, 0, width, height), image.shape)
         except Exception as exc:
-            ocr_result = {"engine": "tesseract", "detections": [], "depth_ranges": [], "depth_labels": [], "error": f"OCR could not run: {exc}"}
+            ocr_result = {"engine": "Tesseract OCR", "detections": [], "depth_ranges": [], "depth_labels": [], "error": f"Не удалось запустить OCR: {exc}"}
 
         crop_dir = Path(flask_app.config["UPLOAD_DIR"]) / f"{analysis_id}-cores"
         try:
@@ -187,7 +188,7 @@ def register_tasks(celery, flask_app):
             if analysis:
                 analysis.ocr_results = ocr_result
                 analysis.status = "failed"
-                analysis.error = f"Core segmentation failed: {exc}"
+                analysis.error = f"Не удалось сегментировать керн: {exc}"
                 db.session.commit()
             return {"status": "failed", "error": str(exc)}
 
@@ -196,7 +197,7 @@ def register_tasks(celery, flask_app):
             return {"status": "not_found"}
         if any(segment.intervals for segment in analysis.core_segments):
             analysis.status = "failed"
-            analysis.error = "Core segments cannot be replaced after lithology intervals have been classified."
+            analysis.error = "Нельзя заменять участки керна после классификации интервалов литологии."
             db.session.commit()
             return {"status": analysis.status}
 
@@ -207,7 +208,7 @@ def register_tasks(celery, flask_app):
         _assign_depth_markers(core_runs, ocr_result)
         analysis.core_segments.extend(CoreSegment(analysis_id=analysis_id, **run) for run in core_runs)
         analysis.status = "segmentation_complete" if core_runs else "failed"
-        analysis.error = ocr_result.get("error") if core_runs else "No core runs were detected by the model."
+        analysis.error = ocr_result.get("error") if core_runs else "Модель не обнаружила участки керна."
         db.session.commit()
         return {
             "status": analysis.status,
@@ -220,8 +221,67 @@ def register_tasks(celery, flask_app):
     def classify_core_segments(analysis_id):
         analysis = db.session.get(Analysis, analysis_id)
         if not analysis:
-            return
-        analysis.status = "awaiting_lithology_model"
+            return {"status": "not_found"}
+        analysis.status = "classifying_lithology"
+        analysis.error = None
         db.session.commit()
+        model_path = Path(os.getenv("LITHOLOGY_MODEL", "/models/lithology-dcid35.pt"))
+        if not model_path.is_file():
+            analysis.status = "awaiting_lithology_model"
+            analysis.error = f"Не найдены веса классификатора литологии: {model_path}. Сначала обучите классификатор DCID."
+            db.session.commit()
+            return {"status": analysis.status, "error": analysis.error}
+
+        try:
+            from vision.lithology import classify_core_image, intervals_for_depth, make_lithology_bands
+
+            predictions = []
+            for segment in analysis.core_segments:
+                crop_path = segment.crop_path
+                if not crop_path or not Path(crop_path).is_file():
+                    crop_dir = Path(flask_app.config["UPLOAD_DIR"]) / f"{analysis_id}-classification-crops"
+                    crop_dir.mkdir(parents=True, exist_ok=True)
+                    crop_path = crop_dir / f"core-{segment.sort_order + 1:03d}.png"
+                    with Image.open(analysis.image_path) as source:
+                        image = source.convert("RGB")
+                        bounds = (
+                            round(segment.x * image.width), round(segment.y * image.height),
+                            round((segment.x + segment.width) * image.width),
+                            round((segment.y + segment.height) * image.height),
+                        )
+                        image.crop(bounds).save(crop_path)
+                classification = classify_core_image(crop_path)
+                bands = make_lithology_bands(classification["tiles"])
+                prediction = {
+                    "core_segment_id": segment.id,
+                    "sort_order": segment.sort_order,
+                    "predictions": classification["predictions"],
+                    "bands": bands,
+                    "axis": classification["axis"],
+                }
+                predictions.append(prediction)
+                if segment.depth_from is not None and segment.depth_to is not None and not segment.intervals:
+                    interval_data = intervals_for_depth(bands, segment.depth_from, segment.depth_to)
+                    segment.intervals.extend(
+                        LithologyInterval(analysis_id=analysis_id, core_segment_id=segment.id, **interval)
+                        for interval in interval_data
+                    )
+
+            analysis = db.session.get(Analysis, analysis_id)
+            results = dict(analysis.ocr_results) if isinstance(analysis.ocr_results, dict) else {}
+            results["lithology_predictions"] = predictions
+            analysis.ocr_results = results
+            analysis.status = "complete"
+            analysis.error = None
+            db.session.commit()
+            return {"status": analysis.status, "classified_core_runs": len(predictions)}
+        except Exception as exc:
+            db.session.rollback()
+            analysis = db.session.get(Analysis, analysis_id)
+            if analysis:
+                analysis.status = "failed"
+                analysis.error = f"Не удалось классифицировать литологию: {exc}"
+                db.session.commit()
+            return {"status": "failed", "error": str(exc)}
 
     return segment_core_box, classify_core_segments

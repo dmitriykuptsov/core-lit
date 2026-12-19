@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import JSON
+from sqlalchemy import JSON, UniqueConstraint
 
 db = SQLAlchemy()
 
@@ -43,6 +43,47 @@ class Analysis(db.Model):
         }
 
 
+class Project(db.Model):
+    """User-managed exploration project containing one or more boreholes."""
+    __tablename__ = "projects"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(160), nullable=False, unique=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    boreholes = db.relationship(
+        "Borehole", back_populates="project", cascade="all, delete-orphan",
+        order_by="Borehole.identifier",
+    )
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "name": self.name,
+            "created_at": self.created_at.isoformat(),
+            "boreholes": [borehole.to_dict() for borehole in self.boreholes],
+        }
+
+
+class Borehole(db.Model):
+    """A borehole identifier within a project."""
+    __tablename__ = "boreholes"
+    __table_args__ = (UniqueConstraint("project_id", "identifier", name="uq_borehole_project_identifier"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    identifier = db.Column(db.String(120), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    project = db.relationship("Project", back_populates="boreholes")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "project_id": self.project_id,
+            "identifier": self.identifier,
+            "created_at": self.created_at.isoformat(),
+        }
+
+
 class CoreSegment(db.Model):
     """One independently tracked core/run crop detected inside a box image."""
     id = db.Column(db.Integer, primary_key=True)
@@ -57,6 +98,10 @@ class CoreSegment(db.Model):
     crop_path = db.Column(db.String(512), nullable=True)
     depth_from = db.Column(db.Float, nullable=True)
     depth_to = db.Column(db.Float, nullable=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    borehole_id = db.Column(db.Integer, db.ForeignKey("boreholes.id", ondelete="SET NULL"), nullable=True, index=True)
+    project = db.relationship("Project", backref="core_segments")
+    borehole = db.relationship("Borehole", backref="core_segments")
     intervals = db.relationship(
         "LithologyInterval", backref="core_segment", order_by="LithologyInterval.sort_order",
     )
@@ -73,6 +118,10 @@ class CoreSegment(db.Model):
             "length_mm": self.length_mm,
             "depth_from": self.depth_from,
             "depth_to": self.depth_to,
+            "project_id": self.project_id,
+            "project": {"id": self.project.id, "name": self.project.name} if self.project else None,
+            "borehole_id": self.borehole_id,
+            "borehole": self.borehole.to_dict() if self.borehole else None,
             "intervals": [interval.to_dict() for interval in self.intervals],
             "image_url": f"/api/analyses/{self.analysis_id}/segments/{self.id}/image",
         }
@@ -110,4 +159,28 @@ class LithologyInterval(db.Model):
             "description": self.description,
             "confidence": self.confidence,
             "corrected": self.corrected,
+        }
+
+
+class LithologyClass(db.Model):
+    """Selectable lithology vocabulary used by the review interface."""
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=False, unique=True)
+    category = db.Column(db.String(60), nullable=False, index=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    active = db.Column(db.Boolean, nullable=False, default=True)
+
+    def to_dict(self):
+        # Import at call time to avoid a module cycle: the catalog uses this model.
+        from lithology_catalog import CATEGORY_RU, CATEGORY_UZ, LITHOLOGY_RU, LITHOLOGY_UZ
+
+        return {
+            "id": self.id,
+            "name": self.name,
+            "name_ru": LITHOLOGY_RU.get(self.name, self.name),
+            "name_uz": LITHOLOGY_UZ.get(self.name, self.name),
+            "category": self.category,
+            "category_ru": CATEGORY_RU.get(self.category, self.category),
+            "category_uz": CATEGORY_UZ.get(self.category, self.category),
+            "sort_order": self.sort_order,
         }

@@ -1,61 +1,242 @@
 <script setup>
-defineProps({
+import { computed, ref, watch } from 'vue'
+import ProjectBoreholeManager from './ProjectBoreholeManager.vue'
+import { localizeMessage, tr } from '../i18n/index.js'
+import { translateLithology } from '../i18n/ru.js'
+
+const props = defineProps({
   job: { type: Object, required: true },
   apiUrl: { type: String, required: true },
-  classifying: Boolean,
   segmenting: Boolean,
+  savingSegmentId: { type: [Number, String], default: null },
+  savingMetadataSegmentId: { type: [Number, String], default: null },
+  projects: { type: Array, default: () => [] },
+  catalogSaving: Boolean,
+  catalogError: { type: String, default: '' },
   error: { type: String, default: '' },
 })
-const emit = defineEmits(['classify', 'retry-segmentation'])
-const hasSegments = (job) => (job.core_segments?.length || 0) > 0
+const emit = defineEmits([
+  'retry-segmentation', 'navigate', 'save-measurements', 'save-core-metadata',
+  'create-project', 'rename-project', 'delete-project',
+  'create-borehole', 'rename-borehole', 'delete-borehole',
+])
+const showMasks = ref(true)
+const showCatalog = ref(false)
+const measurementDrafts = ref({})
+const metadataDrafts = ref({})
+const coreRuns = computed(() => props.job.core_segments || [])
+const depthCount = computed(() => props.job.ocr_results?.depth_labels?.length || props.job.ocr_results?.depth_ranges?.length || 0)
+const lengthsAvailable = computed(() => coreRuns.value.filter((run) => run.length_mm != null).length)
+const statusText = computed(() => ({
+  segment_queued: tr('В очереди на анализ', 'Tahlil navbatida'),
+  processing_image: tr('Распознавание изображения и отметок', 'Rasm va belgilar aniqlanmoqda'),
+  awaiting_segmentation_model: tr('Модель не установлена', 'Model o‘rnatilmagan'),
+  segmentation_complete: tr('Распознавание завершено', 'Aniqlash tugallandi'),
+  classification_queued: tr('Классификация в очереди', 'Tasniflash navbatda'),
+  classifying_lithology: tr('Классификация литологии', 'Litologiya tasniflanmoqda'),
+  awaiting_lithology_model: tr('Модель литологии не установлена', 'Litologiya modeli o‘rnatilmagan'),
+  complete: tr('Проверьте прогнозы', 'Bashoratlarni tekshiring'),
+  failed: tr('Требуется проверка', 'Tekshirish kerak'),
+}[props.job.status] || tr('Обработка', 'Qayta ishlanmoqda')))
+const isProcessing = computed(() => ['segment_queued', 'processing_image'].includes(props.job.status))
+const hasRuns = computed(() => coreRuns.value.length > 0)
 
-function statusLabel(status) {
-  return ({
-    segment_queued: 'Segmenting core box',
-    processing_image: 'Reading image and box markings',
-    awaiting_segmentation_model: 'Segmentation model needed',
-    segmentation_complete: 'Cores segmented',
-    classification_queued: 'Classification queued',
-    awaiting_lithology_model: 'Lithology model needed',
-    complete: 'Classified',
-    failed: 'Failed',
-  })[status] || status
+watch(() => JSON.stringify(coreRuns.value.map((run) => ({
+  id: run.id,
+  depth_from: run.depth_from,
+  depth_to: run.depth_to,
+  length_mm: run.length_mm,
+}))), (serializedRuns) => {
+  const runs = JSON.parse(serializedRuns)
+  measurementDrafts.value = Object.fromEntries(runs.map((run) => [run.id, {
+    depth_from: run.depth_from ?? '',
+    depth_to: run.depth_to ?? '',
+    length_mm: run.length_mm ?? '',
+  }]))
+}, { immediate: true })
+
+watch(() => JSON.stringify(coreRuns.value.map((run) => ({
+  id: run.id,
+  project_id: run.project_id,
+  borehole_id: run.borehole_id,
+}))), (serializedRuns) => {
+  const runs = JSON.parse(serializedRuns)
+  metadataDrafts.value = Object.fromEntries(runs.map((run) => [run.id, {
+    project_id: run.project_id ?? '',
+    borehole_id: run.borehole_id ?? '',
+  }]))
+}, { immediate: true })
+
+function displayDepth(run) {
+  if (run.depth_from == null) return tr('Глубина не распознана', 'Chuqurlik aniqlanmadi')
+  if (run.depth_to == null) return `${tr('От', 'Dan')} ${Number(run.depth_from).toFixed(2)} ${tr('м', 'm')}`
+  return `${Number(run.depth_from).toFixed(2)} — ${Number(run.depth_to).toFixed(2)} ${tr('м', 'm')}`
+}
+
+function displayLength(run) {
+  if (run.length_mm != null) return `${Number(run.length_mm).toFixed(1)} ${tr('мм', 'mm')}`
+  if (run.pixel_length != null) return `${Math.round(run.pixel_length)} ${tr('пикс.', 'piksel')}`
+  return tr('Не измерена', 'O‘lchanmagan')
+}
+
+function lithologyPrediction(run) {
+  const match = props.job.ocr_results?.lithology_predictions?.find((item) => item.core_segment_id === run.id || item.sort_order === run.sort_order)
+  return match?.predictions || []
+}
+
+function measurements(run) {
+  return measurementDrafts.value[run.id] || { depth_from: '', depth_to: '', length_mm: '' }
+}
+
+function metadata(run) {
+  return metadataDrafts.value[run.id] || { project_id: run.project_id ?? '', borehole_id: run.borehole_id ?? '' }
+}
+
+function projectForRun(run) {
+  const projectId = metadata(run).project_id
+  return props.projects.find((project) => project.id === Number(projectId)) || null
+}
+
+function changeProject(run, event) {
+  metadataDrafts.value[run.id] = {
+    project_id: event.target.value === '' ? '' : Number(event.target.value),
+    borehole_id: '',
+  }
+}
+
+function changeBorehole(run, event) {
+  metadataDrafts.value[run.id] = {
+    ...metadata(run),
+    borehole_id: event.target.value === '' ? '' : Number(event.target.value),
+  }
+}
+
+function metadataChanged(run) {
+  const draft = metadata(run)
+  const projectId = draft.project_id === '' ? null : Number(draft.project_id)
+  const boreholeId = draft.borehole_id === '' ? null : Number(draft.borehole_id)
+  return projectId !== (run.project_id ?? null) || boreholeId !== (run.borehole_id ?? null)
+}
+
+function saveMetadata(run) {
+  const draft = metadata(run)
+  emit('save-core-metadata', {
+    id: run.id,
+    project_id: draft.project_id === '' ? null : Number(draft.project_id),
+    borehole_id: draft.borehole_id === '' ? null : Number(draft.borehole_id),
+  })
+}
+
+function saveMeasurements(run) {
+  const draft = measurements(run)
+  emit('save-measurements', {
+    id: run.id,
+    depth_from: draft.depth_from === '' ? null : Number(draft.depth_from),
+    depth_to: draft.depth_to === '' ? null : Number(draft.depth_to),
+    length_mm: draft.length_mm === '' ? null : Number(draft.length_mm),
+  })
 }
 </script>
 
 <template>
-  <section class="segmentation-section" aria-label="Core segmentation review">
-    <div class="results-heading"><div><div class="step-label">STEP 02 <span>—</span> CORE DETECTION</div><h2>Extracted core runs</h2></div><div class="result-count">{{ job.core_segments?.length || 0 }} CORE RUN{{ job.core_segments?.length === 1 ? '' : 'S' }}</div></div>
-    <div v-if="hasSegments(job)" class="segmentation-layout">
-      <div class="segmented-image-panel"><div class="panel-label"><span>DETECTED CORE REGIONS</span><span>{{ job.filename }}</span></div>
-        <div class="segmented-image-wrap"><img :src="`${apiUrl}${job.image_url}`" :alt="`Core box: ${job.filename}`" />
-          <img v-if="job.segmentation_overlay_url" class="core-mask-overlay" :src="`${apiUrl}${job.segmentation_overlay_url}`" alt="Detected tray and core-run masks" />
-          <span v-if="job.tray_box" class="tray-outline" :style="{ left: `${job.tray_box.x * 100}%`, top: `${job.tray_box.y * 100}%`, width: `${job.tray_box.width * 100}%`, height: `${job.tray_box.height * 100}%` }"><b>BOX</b></span>
-          <span v-for="(segment, index) in job.core_segments" :key="segment.id" class="segment-outline" :style="{ left: `${segment.x * 100}%`, top: `${segment.y * 100}%`, width: `${segment.width * 100}%`, height: `${segment.height * 100}%` }"><b>{{ String(index + 1).padStart(2, '0') }}</b></span>
+  <section class="detection-page" :aria-label="tr('Результаты распознавания керна', 'Kernni aniqlash natijalari')">
+    <div class="review-toolbar">
+      <button class="back-link" @click="emit('navigate', 'library')"><span>←</span> {{ tr('Все анализы', 'Barcha tahlillar') }}</button>
+      <div class="review-file"><span class="file-glyph">▧</span><span>{{ job.filename }}</span></div>
+      <span class="status-pill" :class="{ 'status-working': isProcessing || ['classification_queued', 'classifying_lithology'].includes(job.status), 'status-ready': ['segmentation_complete', 'complete'].includes(job.status) }"><i></i>{{ statusText }}</span>
+    </div>
+
+    <div class="detection-heading">
+      <div>
+        <div class="eyebrow"><span></span> {{ tr('СЕГМЕНТАЦИЯ ЯЩИКА', 'QUTI SEGMENTATSIYASI') }} <b> / </b> {{ tr('УЧАСТКИ КЕРНА', 'KERN BO‘LAKLARI') }}</div>
+        <h1>{{ tr('Распознавание', 'Kernni') }} <em>{{ tr('керна', 'aniqlash') }}</em></h1>
+        <p>{{ tr('Проверьте найденные участки, укажите измеренную длину и диапазон глубин с ящика, затем отредактируйте или добавьте интервалы литологии.', 'Topilgan bo‘laklarni tekshiring, qutidagi o‘lchangan uzunlik va chuqurlik oralig‘ini kiriting, so‘ng litologiya intervallarini tahrirlang yoki qo‘shing.') }}</p>
+      </div>
+      <button v-if="job.status === 'awaiting_segmentation_model' || (job.status === 'failed' && !hasRuns)" class="secondary-action" :disabled="segmenting" @click="emit('retry-segmentation')">
+        <span>{{ segmenting ? tr('Добавление в очередь…', 'Navbatga qo‘shilmoqda…') : tr('Запустить распознавание снова', 'Qayta aniqlash') }}</span><b>↻</b>
+      </button>
+    </div>
+
+    <div v-if="isProcessing" class="processing-card" aria-live="polite">
+      <div class="processing-orbit"><span></span><i></i><b></b></div>
+      <div class="processing-copy"><span class="section-kicker">{{ tr('АНАЛИЗ ИЗОБРАЖЕНИЯ', 'RASM TAHLILI') }}</span><h2>{{ job.status === 'processing_image' ? tr('Распознаём изображение ящика', 'Quti rasmi aniqlanmoqda') : tr('Изображение в очереди', 'Rasm navbatda') }}</h2><p>{{ tr('Ищем границы ящика, участки керна и отметки глубины.', 'Quti chegaralari, kern bo‘laklari va chuqurlik belgilarini qidirmoqdamiz.') }}</p><div class="progress-track"><span></span></div><div class="processing-steps"><span class="step-done"><i>✓</i> {{ tr('Изображение получено', 'Rasm qabul qilindi') }}</span><span class="step-current"><i></i> {{ tr('Поиск ящика и керна', 'Quti va kern qidirilmoqda') }}</span><span><i></i> {{ tr('Чтение отметок глубины', 'Chuqurlik belgilari o‘qilmoqda') }}</span></div></div>
+      <div class="processing-preview"><img :src="`${apiUrl}${job.image_url}`" :alt="`${tr('Загруженный ящик керна', 'Yuklangan kern qutisi')}: ${job.filename}`" /></div>
+    </div>
+
+    <div v-else-if="job.status === 'awaiting_segmentation_model'" class="notice-card model-notice">
+      <div class="notice-icon">✳</div><div><span class="section-kicker">{{ tr('ИЗОБРАЖЕНИЕ СОХРАНЕНО · OCR ГОТОВ', 'RASM SAQLANDI · OCR TAYYOR') }}</span><h2>{{ tr('Модель сегментации ещё не установлена', 'Segmentatsiya modeli hali o‘rnatilmagan') }}</h2><p>{{ tr('Снимок сохранён в архиве анализов. Когда обученная модель будет доступна, нажмите «Запустить распознавание снова», чтобы выделить ящик и керн.', 'Rasm tahlillar arxivida saqlandi. O‘rgatilgan model tayyor bo‘lgach, quti va kernni ajratish uchun «Qayta aniqlash» tugmasini bosing.') }}</p></div>
+      <div class="notice-preview"><img :src="`${apiUrl}${job.image_url}`" :alt="`${tr('Загруженный ящик керна', 'Yuklangan kern qutisi')}: ${job.filename}`" /></div>
+    </div>
+
+    <div v-else-if="job.status === 'failed' && !hasRuns" class="notice-card failed-notice">
+      <div class="notice-icon">!</div><div><span class="section-kicker">{{ tr('ТРЕБУЕТСЯ ПРОВЕРКА АНАЛИЗА', 'TAHLILNI TEKSHIRISH KERAK') }}</span><h2>{{ tr('Участки керна не найдены', 'Kern bo‘laklari topilmadi') }}</h2><p>{{ localizeMessage(job.error || tr('Модель не выделила участки керна на этом снимке.', 'Model bu rasmda kern bo‘laklarini ajratmadi.')) }} {{ tr('Убедитесь, что ящик целиком попал в кадр и изображение находится в фокусе, затем повторите попытку.', 'Quti to‘liq kadrga tushgani va rasm tiniq ekanini tekshirib, qayta urinib ko‘ring.') }}</p></div>
+      <div class="notice-preview"><img :src="`${apiUrl}${job.image_url}`" :alt="`${tr('Загруженный ящик керна', 'Yuklangan kern qutisi')}: ${job.filename}`" /></div>
+    </div>
+
+    <template v-if="hasRuns">
+      <div class="metric-grid">
+        <article class="metric-card metric-primary"><span class="metric-icon">⌗</span><div><span class="metric-label">{{ tr('УЧАСТКИ КЕРНА', 'KERN BO‘LAKLARI') }}</span><strong>{{ coreRuns.length.toString().padStart(2, '0') }}</strong><small>{{ tr('Найденные сегменты', 'Aniqlangan segmentlar') }}</small></div></article>
+        <article class="metric-card"><span class="metric-icon tray-icon">▤</span><div><span class="metric-label">{{ tr('ЯЩИК', 'QUTI') }}</span><strong>{{ job.tray_box ? tr('Найден', 'Topildi') : '—' }}</strong><small>{{ job.tray_box ? tr('Область ящика выделена', 'Quti sohasi ajratildi') : tr('Маска ящика недоступна', 'Quti maskasi mavjud emas') }}</small></div></article>
+        <article class="metric-card"><span class="metric-icon depth-icon">⌁</span><div><span class="metric-label">{{ tr('ОТМЕТКИ ГЛУБИНЫ', 'CHUQURLIK BELGILARI') }}</span><strong>{{ depthCount.toString().padStart(2, '0') }}</strong><small>{{ tr('Найдено с помощью OCR', 'OCR yordamida topildi') }}</small></div></article>
+        <article class="metric-card"><span class="metric-icon length-icon">↔</span><div><span class="metric-label">{{ tr('ШКАЛА ДЛИНЫ', 'UZUNLIK SHKALASI') }}</span><strong>{{ lengthsAvailable ? tr('Измерена', 'O‘lchandi') : tr('Пиксели', 'Piksellar') }}</strong><small>{{ lengthsAvailable ? tr(`Длина ${lengthsAvailable} участков в мм`, `${lengthsAvailable} ta bo‘lak uzunligi mm da`) : tr('Добавьте калибровку мм на пиксель', 'Piksel uchun mm kalibrovkasini kiriting') }}</small></div></article>
+      </div>
+
+      <section class="image-review-card">
+        <div class="image-review-head"><div><span class="section-kicker">01 / {{ tr('ПРЕДПРОСМОТР МАСОК', 'MASKALARNI KO‘RISH') }}</span><h2>{{ tr('Распознанные области', 'Aniqlangan hududlar') }}</h2></div><div class="image-tools"><span class="legend-key"><i class="legend-tray"></i> {{ tr('Ящик', 'Quti') }}</span><span class="legend-key"><i class="legend-core"></i> {{ tr('Участок керна', 'Kern bo‘lagi') }}</span><button class="mask-toggle" :class="{ enabled: showMasks }" :aria-pressed="showMasks" @click="showMasks = !showMasks"><span class="toggle-dot"></span>{{ showMasks ? tr('Маски включены', 'Maskalar yoqilgan') : tr('Маски выключены', 'Maskalar o‘chirilgan') }}</button></div></div>
+        <div class="analysis-canvas">
+          <img class="source-image" :src="`${apiUrl}${job.image_url}`" :alt="`${tr('Изображение ящика керна', 'Kern qutisi rasmi')} ${job.filename}`" />
+          <img v-if="showMasks && job.core_detection_method === 'yolo11_instance_segmentation' && job.segmentation_overlay_url" class="mask-image" :src="`${apiUrl}${job.segmentation_overlay_url}`" :alt="tr('Наложение масок сегментации', 'Segmentatsiya maskalari qoplamasi')" />
+          <span v-if="job.tray_box" class="tray-boundary" :style="{ left: `${job.tray_box.x * 100}%`, top: `${job.tray_box.y * 100}%`, width: `${job.tray_box.width * 100}%`, height: `${job.tray_box.height * 100}%` }"><b>{{ tr('ЯЩИК', 'QUTI') }}</b></span>
+          <span v-for="(run, index) in coreRuns" :key="run.id" class="run-boundary" :style="{ left: `${run.x * 100}%`, top: `${run.y * 100}%`, width: `${run.width * 100}%`, height: `${run.height * 100}%` }"><b>{{ String(index + 1).padStart(2, '0') }}</b></span>
+          <div class="canvas-label"><i></i> {{ tr('РЕЗУЛЬТАТ МОДЕЛИ', 'MODEL NATIJASI') }}</div>
         </div>
-      </div>
-      <div class="segment-side"><div class="panel-label"><span>MASKED CORE RUNS</span><span>Ordered by box position</span></div>
-        <div class="segment-list"><article v-for="(segment, index) in job.core_segments" :key="segment.id" class="segment-card"><img :src="`${apiUrl}${segment.image_url}`" :alt="`Core run ${index + 1}`" /><div><strong>Core run {{ String(index + 1).padStart(2, '0') }}</strong><span v-if="segment.depth_from != null && segment.depth_to != null">{{ Number(segment.depth_from).toFixed(2) }} — {{ Number(segment.depth_to).toFixed(2) }} m</span><span v-else-if="segment.depth_from != null">From {{ Number(segment.depth_from).toFixed(2) }} m · end not read</span><span v-else>Depth markers not assigned</span><span v-if="segment.length_mm">Approx. length: {{ Number(segment.length_mm).toFixed(1) }} mm</span><span v-if="segment.pixel_length">Mask-axis length: {{ Math.round(segment.pixel_length) }} px</span></div></article></div>
-        <div class="classify-bar"><span>Core runs and OCR depth estimates are ready for review.</span><button class="primary-button" :disabled="classifying || ['classification_queued', 'awaiting_lithology_model', 'complete'].includes(job.status)" @click="emit('classify')">{{ classifying ? 'Queueing…' : 'Classify lithology' }}<span>↗</span></button></div>
-      </div>
-    </div>
-    <div v-else class="segmentation-empty"><span class="segment-symbol">▤</span><strong>{{ job.status === 'failed' ? 'No core runs were detected' : job.status === 'awaiting_segmentation_model' ? 'Core detection is not connected yet' : 'Waiting for core detection' }}</strong>
-      <p>{{ job.error || (job.status === 'awaiting_segmentation_model' ? 'The image is saved. Add a trained core segmentation checkpoint to extract each core here.' : 'The image is queued for core-box detection. Each extracted core will appear here when processing finishes.') }}</p>
-      <div class="segmentation-state"><span class="analysis-status"></span>{{ statusLabel(job.status) }}</div>
-      <button v-if="['awaiting_segmentation_model', 'failed'].includes(job.status)" class="primary-button retry-segmentation" :disabled="segmenting" @click="emit('retry-segmentation')">{{ segmenting ? 'Queueing…' : 'Retry core detection' }}<span>↻</span></button>
-    </div>
-    <div v-if="!hasSegments(job) && job.tray_box" class="tray-preview"><div class="panel-label"><span>DETECTED BOX · REVIEW</span><span>{{ job.filename }}</span></div><div class="segmented-image-wrap"><img :src="`${apiUrl}${job.image_url}`" :alt="`Detected tray box in ${job.filename}`" /><span class="tray-outline" :style="{ left: `${job.tray_box.x * 100}%`, top: `${job.tray_box.y * 100}%`, width: `${job.tray_box.width * 100}%`, height: `${job.tray_box.height * 100}%` }"><b>BOX</b></span></div></div>
-    <div v-if="job.ocr_results?.engine" class="ocr-review">
-      <div class="panel-label"><span>BOX MARKINGS · OCR REVIEW</span><span>{{ job.ocr_results.depth_ranges?.length || 0 }} DEPTH RANGES</span></div>
-      <p v-if="job.ocr_results.error" class="ocr-error">{{ job.ocr_results.error }}</p>
-      <div v-if="job.ocr_results.depth_ranges?.length" class="ocr-ranges">
-        <span v-for="(range, index) in job.ocr_results.depth_ranges" :key="`${range.text}-${index}`">{{ range.from }}–{{ range.to }} <small>{{ range.confidence }}% · “{{ range.text }}”</small></span>
-      </div>
-      <div v-if="job.ocr_results.depth_labels?.length" class="ocr-ranges ocr-markers"><span v-for="(label, index) in job.ocr_results.depth_labels" :key="`depth-${index}`">{{ label.depth }} <small>{{ label.confidence }}%</small></span></div>
-      <p v-else-if="!job.ocr_results.error" class="ocr-note">No depth-like numeric ranges were detected.</p>
-      <details v-if="job.ocr_results.detections?.length"><summary>Review {{ job.ocr_results.detections.length }} recognized text lines</summary><ul><li v-for="(line, index) in job.ocr_results.detections" :key="index">{{ line.text }} <small>{{ line.confidence }}%</small></li></ul></details>
-      <p class="ocr-note">Run depth ranges are associated by OCR marker order and image position. Confirm readings before using them.</p>
-    </div>
-    <p v-if="error" class="error-message" role="alert">{{ error }}</p>
+        <div class="image-review-caption"><span><b>{{ job.filename }}</b> <i>·</i> {{ tr(`${coreRuns.length} масок участков`, `${coreRuns.length} ta bo‘lak maskasi`) }}</span><span>{{ tr('Зелёным контуром отмечены найденные объекты', 'Aniqlangan obyektlar yashil kontur bilan belgilangan') }}</span></div>
+      </section>
+
+      <section class="runs-section">
+        <div class="runs-heading"><div><span class="section-kicker">02 / {{ tr('ВЫДЕЛЕННЫЕ УЧАСТКИ', 'AJRATILGAN BO‘LAKLAR') }}</span><h2>{{ tr('Керн', 'Kern') }} <em>{{ tr('в этом ящике', 'ushbu qutida') }}</em></h2></div><div class="run-heading-actions"><span class="runs-count">{{ tr(`${coreRuns.length} РЕЗУЛЬТАТОВ`, `${coreRuns.length} ta natija`) }}</span><button class="catalog-launch-button" type="button" @click="showCatalog = true"><span>⌂</span>{{ tr('Проекты и скважины', 'Loyihalar va quduqlar') }}</button></div></div>
+        <div class="run-grid">
+          <article v-for="(run, index) in coreRuns" :key="run.id" class="run-card">
+            <div class="run-card-image"><img :src="`${apiUrl}${run.image_url}`" :alt="`${tr('Выделенный участок керна', 'Ajratilgan kern bo‘lagi')} ${index + 1}`" /><span class="run-number">{{ tr('УЧАСТОК', 'BO‘LAK') }} {{ String(index + 1).padStart(2, '0') }}</span></div>
+            <div class="run-card-content"><div class="run-data"><span>{{ tr('ГЛУБИНА', 'CHUQURLIK') }}</span><strong>{{ displayDepth(run) }}</strong></div><div class="run-data"><span>{{ tr('ДЛИНА КЕРНА', 'KERN UZUNLIGI') }}</span><strong>{{ displayLength(run) }}</strong></div><div v-if="lithologyPrediction(run).length" class="run-data lithology-prediction"><span>{{ tr('ПРОГНОЗ DCID', 'DCID BASHORATI') }}</span><strong>{{ translateLithology(lithologyPrediction(run)[0].lithology) }} · {{ (lithologyPrediction(run)[0].confidence * 100).toFixed(1) }}%</strong><small v-if="lithologyPrediction(run).length > 1">{{ tr('Другие варианты:', 'Boshqa variantlar:') }} {{ lithologyPrediction(run).slice(1).map(item => translateLithology(item.lithology)).join(', ') }}</small></div>
+              <div class="measurement-editor"><div class="measurement-editor-title"><b>{{ tr('Измерения участка', 'Bo‘lak o‘lchovlari') }}</b><span>{{ tr('Введите значения, указанные на ящике керна', 'Kern qutisida ko‘rsatilgan qiymatlarni kiriting') }}</span></div><div class="measurement-fields"><label>{{ tr('НАЧАЛО ГЛУБИНЫ', 'BOSHLANG‘ICH CHUQURLIK') }} <small>{{ tr('м', 'm') }}</small><input type="number" min="0" step="0.01" :placeholder="tr('например, 124,50', 'masalan, 124.50')" v-model="measurementDrafts[run.id].depth_from" /></label><label>{{ tr('КОНЕЦ ГЛУБИНЫ', 'YAKUNIY CHUQURLIK') }} <small>{{ tr('м', 'm') }}</small><input type="number" min="0" step="0.01" :placeholder="tr('например, 125,50', 'masalan, 125.50')" v-model="measurementDrafts[run.id].depth_to" /></label><label>{{ tr('ДЛИНА КЕРНА', 'KERN UZUNLIGI') }} <small>{{ tr('мм', 'mm') }}</small><input type="number" min="0.1" step="0.1" :placeholder="tr('например, 1000', 'masalan, 1000')" v-model="measurementDrafts[run.id].length_mm" /></label></div><button class="measurement-save" :disabled="savingSegmentId === run.id" @click="saveMeasurements(run)">{{ savingSegmentId === run.id ? tr('Сохранение…', 'Saqlanmoqda…') : tr('Сохранить измерения', 'O‘lchovlarni saqlash') }}<span>↗</span></button></div>
+              <section class="run-metadata-editor">
+                <div class="run-metadata-heading"><span class="run-metadata-icon">⌖</span><div><b>{{ tr('Местоположение керна', 'Kern joylashuvi') }}</b><small>{{ tr('Назначается этому изображению отдельно', 'Faqat shu rasmga biriktiriladi') }}</small></div></div>
+                <div class="run-metadata-fields">
+                  <label>{{ tr('ПРОЕКТ', 'LOYIHA') }}<select :value="metadata(run).project_id" @change="changeProject(run, $event)"><option value="">{{ tr('Выберите проект', 'Loyihani tanlang') }}</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option></select></label>
+                  <label>{{ tr('СКВАЖИНА', 'QUDUQ') }}<select :value="metadata(run).borehole_id" :disabled="!projectForRun(run)" @change="changeBorehole(run, $event)"><option value="">{{ tr('Не указана', 'Ko‘rsatilmagan') }}</option><option v-for="borehole in projectForRun(run)?.boreholes || []" :key="borehole.id" :value="borehole.id">{{ borehole.identifier }}</option></select></label>
+                </div>
+                <div class="run-metadata-footer"><span v-if="!projects.length">{{ tr('Добавьте проект, чтобы присвоить метаданные.', 'Ma’lumot biriktirish uchun loyiha qo‘shing.') }}</span><span v-else>{{ tr('Метаданные можно изменить в любой момент.', 'Bu ma’lumotlarni istalgan vaqtda o‘zgartirish mumkin.') }}</span><button type="button" :disabled="!metadataChanged(run) || savingMetadataSegmentId === run.id" @click="saveMetadata(run)">{{ savingMetadataSegmentId === run.id ? tr('Сохранение…', 'Saqlanmoqda…') : metadataChanged(run) ? tr('Сохранить', 'Saqlash') : run.project_id ? tr('Сохранено', 'Saqlandi') : tr('Сохранить', 'Saqlash') }}</button></div>
+              </section>
+            </div>
+          </article>
+        </div>
+      </section>
+    </template>
+
+    <section v-if="job.ocr_results?.engine" class="ocr-card">
+      <div class="ocr-header"><div class="ocr-symbol">Aa</div><div><span class="section-kicker">03 / {{ tr('ЧТЕНИЕ НАДПИСЕЙ', 'YOZUVLARNI O‘QISH') }}</span><h2>{{ tr('Отметки глубины', 'Chuqurlik belgilari') }} <em>{{ tr('по OCR', 'OCR orqali') }}</em></h2></div><span class="ocr-engine">{{ job.ocr_results.engine === 'tesseract' ? 'Tesseract OCR' : job.ocr_results.engine }}</span></div>
+      <p v-if="job.ocr_results.error" class="ocr-inline-error">{{ localizeMessage(job.ocr_results.error) }}</p>
+      <div v-if="job.ocr_results.depth_ranges?.length" class="ocr-results"><div v-for="(range, index) in job.ocr_results.depth_ranges" :key="`${range.text}-${index}`" class="ocr-result"><span class="ocr-result-index">{{ String(index + 1).padStart(2, '0') }}</span><strong>{{ range.from }} <i>→</i> {{ range.to }} <small>{{ tr('м', 'm') }}</small></strong><span class="ocr-confidence">{{ range.confidence }}% OCR</span></div></div>
+      <div v-else-if="job.ocr_results.depth_labels?.length" class="ocr-results marker-results"><div v-for="(label, index) in job.ocr_results.depth_labels" :key="`depth-${index}`" class="ocr-result"><span class="ocr-result-index">{{ String(index + 1).padStart(2, '0') }}</span><strong>{{ label.depth }} <small>{{ tr('м', 'm') }}</small></strong><span class="ocr-confidence">{{ label.confidence }}% OCR</span></div></div>
+      <div v-else-if="!job.ocr_results.error" class="ocr-empty">{{ tr('Отметки глубины не найдены. Вы всё ещё можете проверить распознанные маски.', 'Chuqurlik belgilari topilmadi. Aniqlangan maskalarni baribir tekshirishingiz mumkin.') }}</div>
+      <details v-if="job.ocr_results.detections?.length" class="ocr-details"><summary>{{ tr('Показать распознанные строки', 'Aniqlangan matn qatorlarini ko‘rsatish') }} ({{ job.ocr_results.detections.length }})</summary><ul><li v-for="(line, index) in job.ocr_results.detections" :key="index">{{ line.text }} <span>{{ line.confidence }}%</span></li></ul></details>
+      <p class="ocr-disclaimer">{{ tr('Проверьте результаты OCR и порядок отметок глубины до внесения данных в геологический журнал.', 'Geologik jurnalga kiritishdan oldin OCR natijalari va chuqurlik belgilari tartibini tekshiring.') }}</p>
+    </section>
+
+    <p v-if="error" class="review-error" role="alert">{{ localizeMessage(error) }}</p>
+    <ProjectBoreholeManager
+      :open="showCatalog"
+      :projects="projects"
+      :saving="catalogSaving"
+      :error="catalogError"
+      @close="showCatalog = false"
+      @create-project="emit('create-project', $event)"
+      @rename-project="emit('rename-project', $event)"
+      @delete-project="emit('delete-project', $event)"
+      @create-borehole="emit('create-borehole', $event)"
+      @rename-borehole="emit('rename-borehole', $event)"
+      @delete-borehole="emit('delete-borehole', $event)"
+    />
   </section>
 </template>

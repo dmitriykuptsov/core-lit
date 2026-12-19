@@ -17,8 +17,8 @@ def _load_model(model_path):
     model_path = Path(model_path)
     if not model_path.is_file():
         raise FileNotFoundError(
-            f"Lithology weights are missing at {model_path}. Train the DCID classifier "
-            "with `python -m vision.train_lithology`."
+            f"Не найдены веса классификатора литологии: {model_path}. Обучите классификатор DCID "
+            "командой `python -m vision.train_lithology`."
         )
     cache_key = (str(model_path), model_path.stat().st_mtime_ns)
     if cache_key not in _MODEL_CACHE:
@@ -134,11 +134,15 @@ def intervals_for_depth(bands, depth_from, depth_to):
     span = float(depth_to) - float(depth_from)
     if depth_from < 0 or span <= 0:
         return []
+    from lithology_catalog import LITHOLOGY_RU
+
     intervals = []
     for order, band in enumerate(bands):
         start = float(depth_from) + span * float(band["position_from"])
         end = float(depth_from) + span * float(band["position_to"])
         label = str(band["lithology"])
+        display_label = LITHOLOGY_RU.get(label, label)
+        predicted_description = f"Классификатор изображений DCID-35 определил этот интервал как «{display_label}»."
         intervals.append({
             "sort_order": order,
             "depth_from": round(start, 4),
@@ -147,8 +151,8 @@ def intervals_for_depth(bands, depth_from, depth_to):
             "predicted_depth_to": round(end, 4),
             "predicted_lithology": label,
             "lithology": label,
-            "predicted_description": f"DCID-35 image classifier labeled this interval {label}.",
-            "description": f"DCID-35 image classifier labeled this interval {label}. Confirm the visual characteristics and edit as needed.",
+            "predicted_description": predicted_description,
+            "description": f"{predicted_description} Проверьте визуальные признаки и при необходимости отредактируйте описание.",
             "confidence": float(band["confidence"]),
             "corrected": False,
         })

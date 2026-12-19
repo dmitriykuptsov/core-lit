@@ -48,18 +48,18 @@ def extract_core_runs(image_path, output_dir, model_path=None):
     model_path = Path(model_path or os.getenv("CORE_SEGMENTATION_MODEL", "/models/core-runs.pt"))
     if not model_path.is_file():
         raise FileNotFoundError(
-            f"Core segmentation weights are missing at {model_path}. "
-            "Train a model with backend/vision/train.py and place best.pt there."
+            f"Не найдены веса сегментации керна: {model_path}. "
+            "Обучите модель командой backend/vision/train.py и поместите туда файл best.pt."
         )
 
     try:
         from ultralytics import YOLO
     except ImportError as exc:
-        raise RuntimeError("Install the backend ML requirements to run YOLO segmentation.") from exc
+        raise RuntimeError("Установите ML-зависимости backend для запуска сегментации YOLO.") from exc
 
     image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
     if image is None:
-        raise ValueError("The uploaded image could not be read.")
+        raise ValueError("Не удалось прочитать загруженное изображение.")
     height, width = image.shape[:2]
     model_key = (str(model_path), model_path.stat().st_mtime_ns)
     model = _MODEL_CACHE.get(model_key)
