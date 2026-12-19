@@ -1,11 +1,16 @@
 import os
 import re
+import shutil
+import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import cv2
 from PIL import Image
 
-from models import Analysis, CoreSegment, LithologyInterval, db
+from model_registry import deployment_path, model_root, publish_active_checkpoint, registry_lock, remove_artifact_files, resolve_managed_path, store_checkpoint
+from models import Analysis, CoreSegment, LithologyInterval, ModelArtifact, TrainingJob, db
 
 
 DEPTH_RANGE = re.compile(r"(?<!\d)(\d+(?:[.,]\d+)?)\s*(?:-|–|—|to)\s*(\d+(?:[.,]\d+)?)(?!\d)", re.I)
@@ -138,7 +143,7 @@ def _assign_depth_markers(core_runs, ocr_result):
 
 
 def register_tasks(celery, flask_app):
-    """Register core-run segmentation and the DCID lithology classifier."""
+    """Register image analysis and queued model-training tasks."""
 
     class FlaskContextTask(celery.Task):
         def __call__(self, *args, **kwargs):
@@ -284,4 +289,186 @@ def register_tasks(celery, flask_app):
                 db.session.commit()
             return {"status": "failed", "error": str(exc)}
 
+    @celery.task(name="tasks.train_model")
+    def train_model(training_job_id):
+        job = db.session.get(TrainingJob, training_job_id)
+        if not job:
+            return {"status": "not_found"}
+        if job.status not in {"queued", "running"}:
+            return {"status": job.status}
+
+        job.status = "running"
+        job.started_at = job.started_at or datetime.now(timezone.utc)
+        job.error = None
+        job.progress = {
+            "stage": "starting", "percent": 0, "epoch": 0,
+            "epochs": job.config.get("epochs", 0),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        job.log_tail = _append_log(job.log_tail, "Training worker started.")
+        db.session.commit()
+
+        training_root = Path(os.getenv("TRAINING_DATA_DIR", "/data"))
+        weights_root = model_root()
+        stage_root = weights_root / "training-jobs" / job.id
+        last_write = [0.0]
+        last_marker = [None]
+
+        def report(progress):
+            marker = (progress.get("stage"), progress.get("epoch"))
+            now = time.monotonic()
+            # Keep the DB responsive while still exposing useful batch movement.
+            if marker == last_marker[0] and now - last_write[0] < 2:
+                return
+            last_marker[0] = marker
+            last_write[0] = now
+            try:
+                current = db.session.get(TrainingJob, training_job_id)
+                if not current or current.status != "running":
+                    return
+                current.progress = {**progress, "updated_at": datetime.now(timezone.utc).isoformat()}
+                message = progress.get("message")
+                if message:
+                    current.log_tail = _append_log(current.log_tail, message)
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
+        try:
+            config = job.config or {}
+            metrics = {}
+            initial_model_path = None
+            initial_model_id = config.get("initial_model_id")
+            if initial_model_id:
+                initial_model = db.session.get(ModelArtifact, initial_model_id)
+                if initial_model and initial_model.model_type == job.model_type:
+                    try:
+                        initial_model_path = resolve_managed_path(initial_model.artifact_path)
+                    except ValueError:
+                        initial_model_path = None
+            stage_root.mkdir(parents=True, exist_ok=True)
+            if job.model_type == "core_segmentation":
+                from vision.core_runs import train_model as train_core_model
+                from training_datasets import prepare_segmentation_yaml
+
+                dataset_yaml = prepare_segmentation_yaml(training_root, stage_root / "core_data.yaml")
+                report({"stage": "training", "percent": 0, "epoch": 0, "epochs": config["epochs"], "message": "Starting YOLO segmentation training."})
+                training_result = train_core_model(
+                    dataset_yaml=dataset_yaml,
+                    output_dir=stage_root,
+                    epochs=config["epochs"],
+                    image_size=640,
+                    batch=config["batch_size"],
+                    workers=0,
+                    progress_callback=report,
+                    base_model=str(initial_model_path) if initial_model_path else None,
+                )
+                checkpoint = stage_root / "core-runs" / "weights" / "best.pt"
+                metrics = _training_metrics(training_result)
+            elif job.model_type == "lithology":
+                from vision.lithology import train_classifier
+
+                dataset = training_root / "DCID-512-35"
+                checkpoint = stage_root / "lithology-dcid35.pt"
+                report({"stage": "training", "percent": 0, "epoch": 0, "epochs": config["epochs"], "message": "Starting DCID lithology training."})
+                metrics = train_classifier(
+                    dataset_root=dataset,
+                    output_path=checkpoint,
+                    epochs=config["epochs"],
+                    batch_size=config["batch_size"],
+                    image_size=224,
+                    workers=0,
+                    progress_callback=report,
+                    initial_checkpoint=str(initial_model_path) if initial_model_path else None,
+                )
+            else:
+                raise ValueError(f"Unsupported model type: {job.model_type}")
+
+            artifact_id = str(uuid.uuid4())
+            archived_checkpoint = None
+            previous_checkpoint = None
+            with registry_lock():
+                try:
+                    previous = ModelArtifact.query.filter_by(model_type=job.model_type, active=True).first()
+                    if previous:
+                        try:
+                            previous_checkpoint = resolve_managed_path(previous.artifact_path)
+                        except ValueError:
+                            previous_checkpoint = None
+                    archived_checkpoint = store_checkpoint(checkpoint, artifact_id)
+                    target = publish_active_checkpoint(archived_checkpoint, job.model_type)
+                    for item in ModelArtifact.query.filter_by(model_type=job.model_type).all():
+                        item.active = False
+                    artifact = ModelArtifact(
+                        id=artifact_id,
+                        name=config.get("model_name") or f"{job.model_type} {job.id[:8]}",
+                        model_type=job.model_type,
+                        dataset_id=job.dataset_id,
+                        dataset_info=config.get("dataset_info") or {},
+                        training_config={key: value for key, value in config.items() if key != "dataset_info"},
+                        metrics=metrics or {},
+                        artifact_path=str(archived_checkpoint),
+                        training_job_id=job.id,
+                        active=True,
+                    )
+                    db.session.add(artifact)
+                    current = db.session.get(TrainingJob, training_job_id)
+                    if current:
+                        current.status = "succeeded"
+                        current.progress = {
+                            **(current.progress or {}),
+                            "stage": "complete",
+                            "percent": 100,
+                            "epoch": config.get("epochs", 0),
+                            "epochs": config.get("epochs", 0),
+                            "metrics": metrics or {},
+                        }
+                        current.checkpoint_path = str(archived_checkpoint)
+                        current.completed_at = datetime.now(timezone.utc)
+                        current.log_tail = _append_log(current.log_tail, f"Training complete. Published model {artifact.name}.")
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+                    if previous_checkpoint and previous_checkpoint.is_file():
+                        publish_active_checkpoint(previous_checkpoint, job.model_type)
+                    else:
+                        deployment_path(job.model_type).unlink(missing_ok=True)
+                    if archived_checkpoint:
+                        remove_artifact_files(str(archived_checkpoint))
+                    raise
+            shutil.rmtree(stage_root, ignore_errors=True)
+            return {"status": "succeeded", "checkpoint": str(target), "model_id": artifact_id}
+        except Exception as exc:
+            db.session.rollback()
+            current = db.session.get(TrainingJob, training_job_id)
+            if current:
+                current.status = "failed"
+                current.error = str(exc)[:4000]
+                current.completed_at = datetime.now(timezone.utc)
+                current.log_tail = _append_log(current.log_tail, f"Training failed: {exc}")
+                db.session.commit()
+            return {"status": "failed", "error": str(exc)}
+
+    flask_app.extensions["corelit_training_task"] = train_model
     return segment_core_box, classify_core_segments
+
+
+def _append_log(existing, message, limit=12000):
+    lines = (existing or "").splitlines()
+    lines.append(str(message))
+    return "\n".join(lines)[-limit:]
+
+
+def _training_metrics(result):
+    values = result if isinstance(result, dict) else getattr(result, "results_dict", {})
+    if not isinstance(values, dict):
+        return {}
+    metrics = {}
+    for key, value in values.items():
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            continue
+        if numeric == numeric and abs(numeric) != float("inf"):
+            metrics[str(key)] = round(numeric, 6)
+    return metrics

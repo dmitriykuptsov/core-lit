@@ -13,6 +13,7 @@ const emit = defineEmits(['navigate', 'new-analysis'])
     </a>
     <nav class="main-nav" :aria-label="tr('Главная навигация', 'Asosiy menyu')">
       <button :class="{ active: activeView === 'library' }" @click="emit('navigate', 'library')">{{ tr('Анализы', 'Tahlillar') }}</button>
+      <button :class="{ active: activeView === 'training' }" @click="emit('navigate', 'training')">{{ tr('Обучение AI', 'AI o‘qitish') }}</button>
       <button class="nav-new" :class="{ active: activeView === 'new' }" @click="emit('new-analysis')"><span>＋</span> {{ tr('Новый анализ', 'Yangi tahlil') }}</button>
     </nav>
     <div class="language-switch" :aria-label="tr('Выбор языка', 'Tilni tanlash')">

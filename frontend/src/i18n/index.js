@@ -81,11 +81,24 @@ const messagesUz = {
   'Не найдены веса классификатора литологии:': 'Litologiya tasniflagichi og‘irliklari topilmadi:',
   'Не удалось сегментировать керн.': 'Kernni segmentlab bo‘lmadi.',
   'Не удалось классифицировать литологию.': 'Litologiyani tasniflab bo‘lmadi.',
+  'Не удалось проверить обучающие данные.': 'O‘quv ma’lumotlarini tekshirib bo‘lmadi.',
+  'Не удалось загрузить историю обучения.': 'O‘qitish tarixini yuklab bo‘lmadi.',
+  'Не удалось поставить обучение в очередь.': 'O‘qitishni navbatga qo‘shib bo‘lmadi.',
+  'Выберите поддерживаемый тип модели.': 'Qo‘llab-quvvatlanadigan model turini tanlang.',
+  'Количество эпох и размер пакета должны быть целыми числами.': 'Epochlar va batch hajmi butun son bo‘lishi kerak.',
+  'Выберите поддерживаемый набор данных для этой модели.': 'Ushbu model uchun mos ma’lumotlar to‘plamini tanlang.',
+  'Набор данных не готов к обучению. Обновите проверку и проверьте подсказки на экране.': 'Ma’lumotlar to‘plami o‘qitishga tayyor emas. Tekshiruvni yangilang va ekrandagi ko‘rsatmalarni bajaring.',
+  'Файлы выбранного набора данных не найдены в training_data.': 'Tanlangan ma’lumotlar to‘plami fayllari training_data ichida topilmadi.',
+  'Дождитесь завершения текущего обучения перед постановкой следующего.': 'Keyingi o‘qitishni navbatga qo‘shishdan oldin joriy o‘qitish tugashini kuting.',
+  'Не удалось отправить задачу обучения. Проверьте Redis и training-worker.': 'O‘qitish vazifasini yuborib bo‘lmadi. Redis va training-worker holatini tekshiring.',
+  'Воркер не отправлял обновления обучения более 30 минут. Проверьте его состояние и запустите обучение повторно.': 'Worker 30 daqiqadan ko‘proq vaqt davomida o‘qitish yangilanishlarini yubormadi. Uning holatini tekshiring va o‘qitishni qayta boshlang.',
 }
 
 export function localizeMessage(message) {
   if (!message || locale.value !== 'uz') return message || ''
   const value = String(message)
+  if (value.startsWith('Набор данных не готов к обучению:')) return 'Ma’lumotlar to‘plami o‘qitishga tayyor emas. Papkalar va belgilarni tekshiring.'
+  if (value.startsWith('Для этой модели эпохи должны быть от')) return 'Ushbu model uchun epoch va batch qiymatlari ruxsat etilgan chegaradan tashqarida.'
   if (value.startsWith('Не удалось запустить OCR:')) return 'OCR ishga tushmadi. Chuqurlik belgilarini qo‘lda tekshirishingiz mumkin.'
   if (value.startsWith('Не удалось сегментировать керн:')) return 'Kernni segmentlashda xatolik yuz berdi. Rasm va model sozlamalarini tekshirib, qayta urinib ko‘ring.'
   if (value.startsWith('Не удалось классифицировать литологию:')) return 'Litologiyani tasniflashda xatolik yuz berdi. Model va tasvirni tekshiring.'

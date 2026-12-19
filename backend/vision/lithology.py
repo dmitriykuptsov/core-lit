@@ -159,7 +159,7 @@ def intervals_for_depth(bands, depth_from, depth_to):
     return intervals
 
 
-def train_classifier(dataset_root, output_path, epochs=15, batch_size=32, image_size=224, workers=2, device=None):
+def train_classifier(dataset_root, output_path, epochs=15, batch_size=32, image_size=224, workers=2, device=None, progress_callback=None, initial_checkpoint=None):
     """Fine-tune ResNet-50 using DCID's class-folder layout."""
     import torch
     from torch import nn
@@ -216,15 +216,31 @@ def train_classifier(dataset_root, output_path, epochs=15, batch_size=32, image_
         f"image_size={image_size} device={resolved_device} workers={workers}",
         flush=True,
     )
-    print("Loading ResNet-50 ImageNet initialization (may download weights on first run)…", flush=True)
-    try:
-        model = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
-    except Exception as exc:
-        # Remain trainable offline when ImageNet weights are not cached, but
-        # make the lower-quality initialization visible in the training log.
-        warnings.warn(f"Could not load ImageNet ResNet-50 weights ({exc}); training from random initialization.", stacklevel=2)
+    initial_state = None
+    if initial_checkpoint and Path(initial_checkpoint).is_file():
+        try:
+            previous = torch.load(initial_checkpoint, map_location="cpu", weights_only=True)
+            if previous.get("classes") == classes and isinstance(previous.get("state_dict"), dict):
+                initial_state = previous["state_dict"]
+                print(f"Continuing from active lithology model: {initial_checkpoint}", flush=True)
+            else:
+                print("Active lithology model classes differ from this dataset; using ImageNet initialization.", flush=True)
+        except Exception as exc:
+            warnings.warn(f"Could not load active lithology checkpoint ({exc}); using ImageNet initialization.", stacklevel=2)
+    if initial_state is not None:
         model = models.resnet50(weights=None)
+    else:
+        print("Loading ResNet-50 ImageNet initialization (may download weights on first run)…", flush=True)
+        try:
+            model = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
+        except Exception as exc:
+            # Remain trainable offline when ImageNet weights are not cached, but
+            # make the lower-quality initialization visible in the training log.
+            warnings.warn(f"Could not load ImageNet ResNet-50 weights ({exc}); training from random initialization.", stacklevel=2)
+            model = models.resnet50(weights=None)
     model.fc = nn.Linear(model.fc.in_features, len(classes))
+    if initial_state is not None:
+        model.load_state_dict(initial_state)
     model.to(resolved_device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, weight_decay=1e-4)
     criterion = nn.CrossEntropyLoss()
@@ -255,13 +271,38 @@ def train_classifier(dataset_root, output_path, epochs=15, batch_size=32, image_
                     f"elapsed={elapsed / 60:.1f}m eta={remaining_seconds / 60:.1f}m",
                     flush=True,
                 )
+                if progress_callback:
+                    progress_callback({
+                        "stage": "training",
+                        "percent": round(min(99, ((epoch + batch_index / len(train_loader)) / epochs) * 100), 1),
+                        "epoch": epoch + 1,
+                        "epochs": epochs,
+                        "batch": batch_index,
+                        "batches": len(train_loader),
+                    })
         print(f"Epoch {epoch + 1}/{epochs}: validating…", flush=True)
+        if progress_callback:
+            progress_callback({
+                "stage": "validating",
+                "percent": round(min(99, (epoch + 0.95) / epochs * 100), 1),
+                "epoch": epoch + 1,
+                "epochs": epochs,
+            })
         accuracy = _accuracy(model, val_loader, resolved_device, torch, stage="validation")
         print(
             f"Epoch {epoch + 1}/{epochs}: validation_accuracy={accuracy:.4f} "
             f"duration={(time.perf_counter() - epoch_started) / 60:.1f}m",
             flush=True,
         )
+        if progress_callback:
+            progress_callback({
+                "stage": "training",
+                "percent": round(min(99, ((epoch + 1) / epochs) * 100), 1),
+                "epoch": epoch + 1,
+                "epochs": epochs,
+                "message": f"Lithology epoch {epoch + 1}/{epochs}: validation accuracy {accuracy:.1%}.",
+                "validation_accuracy": round(accuracy, 5),
+            })
         if accuracy > best_accuracy:
             best_accuracy = accuracy
             best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
@@ -289,6 +330,11 @@ def train_classifier(dataset_root, output_path, epochs=15, batch_size=32, image_
         "test_accuracy": test_accuracy,
     }, output_path)
     print(f"saved {output_path}; validation_accuracy={best_accuracy:.4f}; test_accuracy={test_accuracy}", flush=True)
+    return {
+        "validation_accuracy": round(float(best_accuracy), 6),
+        "test_accuracy": round(float(test_accuracy), 6) if test_accuracy is not None else None,
+        "class_count": len(classes),
+    }
 
 
 def _stratified_split_with_eval(train_dataset, eval_dataset, torch):

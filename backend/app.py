@@ -1,5 +1,6 @@
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 from math import isfinite
 from io import BytesIO
 from pathlib import Path
@@ -16,11 +17,82 @@ from werkzeug.utils import secure_filename
 from PIL import Image
 
 from lithology_catalog import LITHOLOGY_RU, LITHOLOGY_UZ, seed_common_lithologies
-from models import Analysis, Borehole, CoreSegment, LithologyClass, LithologyInterval, Project, db
+from dataset_imports import DatasetArchiveError, import_dataset_archive, import_lock
+from model_registry import deployment_path, publish_active_checkpoint, registry_lock, remove_artifact_files, resolve_managed_path, store_checkpoint
+from models import Analysis, Borehole, CoreSegment, LithologyClass, LithologyInterval, ModelArtifact, Project, TrainingJob, db
 from tasks import register_tasks
+from training_datasets import dataset_path, describe_datasets
 
 migrate = Migrate()
 ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "tif", "tiff"}
+
+
+def recover_stale_training_jobs():
+    """Release the single-job lock if a worker stopped reporting for 30 minutes."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(minutes=30)
+    changed = False
+    active_jobs = TrainingJob.query.filter(TrainingJob.status.in_(("queued", "running"))).all()
+    for job in active_jobs:
+        progress = job.progress if isinstance(job.progress, dict) else {}
+        timestamp = progress.get("updated_at") or job.started_at or job.created_at
+        if isinstance(timestamp, str):
+            try:
+                timestamp = datetime.fromisoformat(timestamp)
+            except ValueError:
+                timestamp = None
+        if timestamp is None:
+            continue
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        if timestamp < cutoff:
+            job.status = "failed"
+            job.error = "Воркер не отправлял обновления обучения более 30 минут. Проверьте его состояние и запустите обучение повторно."
+            job.completed_at = now
+            job.log_tail = f"{(job.log_tail or '')}\n{job.error}"[-12000:]
+            changed = True
+    if changed:
+        db.session.commit()
+
+
+def ensure_model_registry():
+    """Register pre-existing active weights once, then recover a missing active file."""
+    with registry_lock():
+        for model_type in ("core_segmentation", "lithology"):
+            artifacts = ModelArtifact.query.filter_by(model_type=model_type).order_by(ModelArtifact.created_at.desc()).all()
+            active = next((artifact for artifact in artifacts if artifact.active), None)
+            if active:
+                try:
+                    checkpoint = resolve_managed_path(active.artifact_path)
+                    if not deployment_path(model_type).is_file():
+                        publish_active_checkpoint(checkpoint, model_type)
+                except (ValueError, FileNotFoundError):
+                    active.active = False
+                    active = next((artifact for artifact in artifacts if artifact.id != active.id and Path(artifact.artifact_path).is_file()), None)
+                    if active:
+                        active.active = True
+                        publish_active_checkpoint(resolve_managed_path(active.artifact_path), model_type)
+            elif not artifacts:
+                checkpoint = deployment_path(model_type)
+                if checkpoint.is_file():
+                    artifact_id = str(uuid.uuid4())
+                    try:
+                        managed_path = store_checkpoint(checkpoint, artifact_id)
+                    except OSError:
+                        app.logger.exception("Could not archive the pre-existing %s model checkpoint", model_type)
+                        continue
+                    db.session.add(ModelArtifact(
+                        id=artifact_id,
+                        name="Imported segmentation model" if model_type == "core_segmentation" else "Imported lithology model",
+                        model_type=model_type,
+                        dataset_id="imported_checkpoint",
+                        dataset_info={"name": "Imported checkpoint", "description": "Weights present before the model library was enabled."},
+                        training_config={},
+                        metrics={},
+                        artifact_path=str(managed_path),
+                        active=True,
+                    ))
+        db.session.commit()
 
 
 def ensure_core_metadata_schema():
@@ -86,26 +158,222 @@ def make_celery(app):
 
 def create_app():
     app = Flask(__name__)
+    max_training_archive_bytes = int(os.getenv("TRAINING_ARCHIVE_MAX_BYTES", str(8 * 1024**3)))
     app.config.update(
-        MAX_CONTENT_LENGTH=25 * 1024 * 1024,
+        MAX_CONTENT_LENGTH=max_training_archive_bytes + 1024 * 1024,
+        MAX_IMAGE_CONTENT_LENGTH=25 * 1024 * 1024,
+        TRAINING_ARCHIVE_MAX_BYTES=max_training_archive_bytes,
+        TRAINING_ARCHIVE_MAX_UNPACKED_BYTES=int(os.getenv("TRAINING_ARCHIVE_MAX_UNPACKED_BYTES", str(30 * 1024**3))),
         SQLALCHEMY_DATABASE_URI=os.getenv("DATABASE_URL", "sqlite:///corelit-dev.db"),
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         CELERY_BROKER_URL=os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0"),
         UPLOAD_DIR=os.getenv("UPLOAD_DIR", str(Path(app.instance_path) / "uploads")),
+        TRAINING_DATA_DIR=os.getenv("TRAINING_DATA_DIR", "/data"),
     )
-    CORS(app, resources={r"/api/*": {"origins": "*"}})
+    configured_origins = os.getenv("CORS_ORIGINS", "*")
+    cors_origins = [origin.strip() for origin in configured_origins.split(",") if origin.strip()]
+    CORS(app, resources={r"/api/*": {"origins": cors_origins or "*"}})
     db.init_app(app)
     migrate.init_app(app, db)
     Path(app.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
     with app.app_context():
-        # Create only this additive catalog table; existing tables remain migration-managed.
+        # Create missing tables for first-run deployments; additive upgrades below cover existing DBs.
+        db.create_all()
         LithologyClass.__table__.create(bind=db.engine, checkfirst=True)
+        TrainingJob.__table__.create(bind=db.engine, checkfirst=True)
+        ModelArtifact.__table__.create(bind=db.engine, checkfirst=True)
         ensure_core_metadata_schema()
         seed_common_lithologies()
+        ensure_model_registry()
 
     @app.get("/api/health")
     def health():
         return jsonify({"status": "ok"})
+
+    @app.get("/api/training/datasets")
+    def training_datasets():
+        return jsonify({"items": describe_datasets(app.config["TRAINING_DATA_DIR"])})
+
+    @app.get("/api/training/jobs")
+    def training_jobs():
+        try:
+            limit = min(50, max(1, int(request.args.get("limit", 20))))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Укажите корректное число запусков обучения."}), 400
+        recover_stale_training_jobs()
+        jobs = TrainingJob.query.order_by(TrainingJob.created_at.desc()).limit(limit).all()
+        active = next((job.id for job in jobs if job.status in {"queued", "running"}), None)
+        return jsonify({"items": [job.to_dict() for job in jobs], "active_job_id": active})
+
+    @app.post("/api/training/jobs")
+    def schedule_training():
+        payload = request.get_json(silent=True) or {}
+        model_type = payload.get("model_type")
+        dataset_id = payload.get("dataset_id")
+        if model_type not in {"core_segmentation", "lithology"}:
+            return jsonify({"error": "Выберите поддерживаемый тип модели."}), 400
+        try:
+            resolved_dataset = dataset_path(app.config["TRAINING_DATA_DIR"], dataset_id, model_type)
+        except ValueError:
+            return jsonify({"error": "Выберите поддерживаемый набор данных для этой модели."}), 400
+
+        available_dataset = next((item for item in describe_datasets(app.config["TRAINING_DATA_DIR"]) if item["id"] == dataset_id), None)
+        if not available_dataset or not available_dataset["ready"]:
+            return jsonify({"error": "Набор данных не готов к обучению. Обновите проверку и проверьте подсказки на экране."}), 409
+
+        try:
+            epochs = int(payload.get("epochs", 25 if model_type == "core_segmentation" else 10))
+            batch_size = int(payload.get("batch_size", 1 if model_type == "core_segmentation" else 8))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Количество эпох и размер пакета должны быть целыми числами."}), 400
+        model_name = payload.get("model_name")
+        if model_name is not None and (not isinstance(model_name, str) or not model_name.strip() or len(model_name.strip()) > 160):
+            return jsonify({"error": "Название модели должно содержать от 1 до 160 символов."}), 400
+        if not model_name:
+            model_name = f"{'Сегментация керна' if model_type == 'core_segmentation' else 'Литология DCID'} · {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
+        max_epochs = 200 if model_type == "core_segmentation" else 100
+        max_batch = 2 if model_type == "core_segmentation" else 16
+        if not 1 <= epochs <= max_epochs or not 1 <= batch_size <= max_batch:
+            return jsonify({"error": f"Для этой модели эпохи должны быть от 1 до {max_epochs}, пакет от 1 до {max_batch}."}), 400
+        if model_type == "core_segmentation":
+            root = Path(app.config["TRAINING_DATA_DIR"]).resolve()
+            expected_exists = (root / "core_data" / "core_data.yaml").is_file() or (root / "core_data.yaml").is_file()
+        else:
+            expected_exists = resolved_dataset.is_dir()
+        if not expected_exists:
+            return jsonify({"error": "Файлы выбранного набора данных не найдены в training_data."}), 409
+
+        recover_stale_training_jobs()
+        active_job = TrainingJob.query.filter(TrainingJob.status.in_(("queued", "running"))).first()
+        if active_job:
+            return jsonify({"error": "Дождитесь завершения текущего обучения перед постановкой следующего."}), 409
+
+        config = {
+            "model_name": model_name.strip(),
+            "epochs": epochs,
+            "batch_size": batch_size,
+            "image_size": 640 if model_type == "core_segmentation" else 224,
+            "workers": 0,
+            "dataset_info": {
+                key: available_dataset.get(key)
+                for key in ("name", "image_count", "class_count", "classes", "annotation_count")
+            },
+        }
+        active_model = ModelArtifact.query.filter_by(model_type=model_type, active=True).first()
+        if active_model:
+            config["initial_model_id"] = active_model.id
+        job = TrainingJob(model_type=model_type, dataset_id=dataset_id, status="queued", config=config)
+        db.session.add(job)
+        db.session.commit()
+        training_task = app.extensions.get("corelit_training_task")
+        if not training_task:
+            job.status = "failed"
+            job.error = "Training task is not registered. Restart the backend services."
+            job.completed_at = datetime.now(timezone.utc)
+            db.session.commit()
+            return jsonify({"error": "Служба обучения ещё не готова. Перезапустите сервисы backend."}), 503
+        try:
+            result = training_task.apply_async(args=[job.id], queue="training")
+            job.celery_task_id = result.id
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            job = db.session.get(TrainingJob, job.id)
+            if job:
+                job.status = "failed"
+                job.error = str(exc)[:4000]
+                job.completed_at = datetime.now(timezone.utc)
+                db.session.commit()
+            return jsonify({"error": "Не удалось отправить задачу обучения. Проверьте Redis и training-worker."}), 503
+        return jsonify(job.to_dict()), 202
+
+    @app.post("/api/training/datasets/<model_type>/upload")
+    def upload_training_dataset(model_type):
+        if model_type not in {"core_segmentation", "lithology"}:
+            return jsonify({"error": "Выберите поддерживаемый тип набора данных."}), 400
+        if request.content_length and request.content_length > app.config["MAX_CONTENT_LENGTH"]:
+            return jsonify({"error": "ZIP превышает допустимый размер загрузки."}), 413
+
+        training_root = app.config["TRAINING_DATA_DIR"]
+
+        def training_is_idle():
+            recover_stale_training_jobs()
+            return not TrainingJob.query.filter(TrainingJob.status.in_(("queued", "running"))).first()
+
+        try:
+            with import_lock(training_root):
+                if not training_is_idle():
+                    return jsonify({"error": "Дождитесь завершения обучения перед загрузкой нового набора данных."}), 409
+                archive = request.files.get("archive")
+                if not archive or not archive.filename:
+                    return jsonify({"error": "Выберите ZIP-архив набора данных."}), 400
+                result = import_dataset_archive(
+                    archive,
+                    model_type,
+                    training_root,
+                    app.config["TRAINING_ARCHIVE_MAX_BYTES"],
+                    app.config["TRAINING_ARCHIVE_MAX_UNPACKED_BYTES"],
+                    before_install=training_is_idle,
+                )
+                return jsonify({**result, "items": describe_datasets(training_root)})
+        except DatasetArchiveError as exc:
+            message = str(exc)
+            status_code = 409 if "already running" in message or "Training started" in message else 400
+            return jsonify({"error": message}), status_code
+        except Exception:
+            app.logger.exception("Training dataset ZIP import failed")
+            return jsonify({"error": "Не удалось установить набор данных из ZIP. Проверьте свободное место и формат архива."}), 500
+
+    @app.get("/api/models")
+    def list_models():
+        artifacts = ModelArtifact.query.order_by(ModelArtifact.model_type, ModelArtifact.created_at.desc()).all()
+        return jsonify({"items": [artifact.to_dict() for artifact in artifacts]})
+
+    @app.post("/api/models/<model_id>/activate")
+    def activate_model(model_id):
+        if TrainingJob.query.filter(TrainingJob.status.in_(("queued", "running"))).first():
+            return jsonify({"error": "Wait for training to finish before changing the active model."}), 409
+        artifact = db.session.get(ModelArtifact, model_id)
+        if not artifact:
+            return jsonify({"error": "Модель не найдена."}), 404
+        try:
+            with registry_lock():
+                checkpoint = resolve_managed_path(artifact.artifact_path)
+                publish_active_checkpoint(checkpoint, artifact.model_type)
+                for item in ModelArtifact.query.filter_by(model_type=artifact.model_type).all():
+                    item.active = item.id == artifact.id
+                db.session.commit()
+        except (OSError, ValueError) as exc:
+            db.session.rollback()
+            return jsonify({"error": f"Не удалось активировать эту модель: {exc}"}), 409
+        return jsonify(artifact.to_dict())
+
+    @app.delete("/api/models/<model_id>")
+    def delete_model(model_id):
+        if TrainingJob.query.filter(TrainingJob.status.in_(("queued", "running"))).first():
+            return jsonify({"error": "Wait for training to finish before deleting a model."}), 409
+        artifact = db.session.get(ModelArtifact, model_id)
+        if not artifact:
+            return jsonify({"error": "Модель не найдена."}), 404
+        fallback_name = None
+        try:
+            with registry_lock():
+                if artifact.active:
+                    fallback = next((item for item in ModelArtifact.query.filter_by(model_type=artifact.model_type).order_by(ModelArtifact.created_at.desc()).all() if item.id != artifact.id and Path(item.artifact_path).is_file()), None)
+                    if fallback:
+                        publish_active_checkpoint(resolve_managed_path(fallback.artifact_path), artifact.model_type)
+                        for item in ModelArtifact.query.filter_by(model_type=artifact.model_type).all():
+                            item.active = item.id == fallback.id
+                        fallback_name = fallback.name
+                    else:
+                        deployment_path(artifact.model_type).unlink(missing_ok=True)
+                remove_artifact_files(artifact.artifact_path)
+                db.session.delete(artifact)
+                db.session.commit()
+        except (OSError, ValueError) as exc:
+            db.session.rollback()
+            return jsonify({"error": f"Не удалось удалить модель: {exc}"}), 409
+        return jsonify({"deleted": True, "active_model": fallback_name})
 
     @app.get("/api/projects")
     def list_projects():
@@ -237,6 +505,8 @@ def create_app():
 
     @app.post("/api/analyses")
     def create_analysis():
+        if request.content_length and request.content_length > app.config["MAX_IMAGE_CONTENT_LENGTH"]:
+            return jsonify({"error": "Размер изображения не должен превышать 25 МБ."}), 413
         image = request.files.get("image")
         if not image or not image.filename:
             return jsonify({"error": "Выберите файл изображения."}), 400
@@ -737,6 +1007,8 @@ def create_app():
 
     @app.errorhandler(413)
     def too_large(_error):
+        if request.path.startswith("/api/training/datasets/"):
+            return jsonify({"error": "ZIP превышает допустимый размер загрузки."}), 413
         return jsonify({"error": "Размер изображения не должен превышать 25 МБ."}), 413
 
     return app

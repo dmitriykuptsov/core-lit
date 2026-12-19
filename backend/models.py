@@ -184,3 +184,70 @@ class LithologyClass(db.Model):
             "category_uz": CATEGORY_UZ.get(self.category, self.category),
             "sort_order": self.sort_order,
         }
+
+
+class TrainingJob(db.Model):
+    """A GUI-scheduled model training run and its live progress summary."""
+    __tablename__ = "training_job"
+
+    id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    model_type = db.Column(db.String(40), nullable=False, index=True)
+    dataset_id = db.Column(db.String(80), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="queued", index=True)
+    config = db.Column(JSON, nullable=False, default=dict)
+    progress = db.Column(JSON, nullable=False, default=dict)
+    log_tail = db.Column(db.Text, nullable=False, default="")
+    checkpoint_path = db.Column(db.String(512), nullable=True)
+    celery_task_id = db.Column(db.String(80), nullable=True)
+    error = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    started_at = db.Column(db.DateTime, nullable=True)
+    completed_at = db.Column(db.DateTime, nullable=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "model_type": self.model_type,
+            "dataset_id": self.dataset_id,
+            "status": self.status,
+            "config": self.config or {},
+            "progress": self.progress or {},
+            "log_tail": self.log_tail or "",
+            "checkpoint": self.checkpoint_path.rsplit("/", 1)[-1] if self.checkpoint_path else None,
+            "error": self.error,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+        }
+
+
+class ModelArtifact(db.Model):
+    """A versioned, selectable model checkpoint and its training data record."""
+    __tablename__ = "model_artifact"
+
+    id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = db.Column(db.String(160), nullable=False)
+    model_type = db.Column(db.String(40), nullable=False, index=True)
+    dataset_id = db.Column(db.String(80), nullable=False)
+    dataset_info = db.Column(JSON, nullable=False, default=dict)
+    training_config = db.Column(JSON, nullable=False, default=dict)
+    metrics = db.Column(JSON, nullable=False, default=dict)
+    artifact_path = db.Column(db.String(512), nullable=False)
+    training_job_id = db.Column(db.String(36), nullable=True, index=True)
+    active = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "name": self.name,
+            "model_type": self.model_type,
+            "dataset_id": self.dataset_id,
+            "dataset_info": self.dataset_info or {},
+            "training_config": self.training_config or {},
+            "metrics": self.metrics or {},
+            "checkpoint": self.artifact_path.rsplit("/", 1)[-1],
+            "training_job_id": self.training_job_id,
+            "active": self.active,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }

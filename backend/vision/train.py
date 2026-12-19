@@ -36,7 +36,7 @@ def main():
     best = output / "core-runs" / "weights" / "best.pt"
     if not best.is_file():
         raise SystemExit(f"Training finished without a best checkpoint at {best}")
-    deploy_path = output / "core-runs.pt"
+    deploy_path = output / "best.pt"
     deploy_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(best, deploy_path)
     print(f"Saved worker checkpoint to {deploy_path}")

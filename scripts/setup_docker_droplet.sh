@@ -20,6 +20,10 @@ fi
 source /etc/os-release
 
 [[ "${ID:-}" == "ubuntu" ]] || fail "This script supports Ubuntu droplets. Detected: ${PRETTY_NAME:-unknown}."
+case "${VERSION_ID:-}" in
+  22.04|24.04|26.04) ;;
+  *) fail "Supported Ubuntu versions are 22.04, 24.04, and 26.04. Detected: ${VERSION_ID:-unknown}." ;;
+esac
 CODENAME="${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}"
 [[ -n "$CODENAME" ]] || fail "Ubuntu release codename was not found in /etc/os-release."
 
@@ -79,5 +83,5 @@ docker --version
 docker compose version
 docker buildx version
 
-log "Setup complete. From the CoreLit repository, build and start with: docker compose up --build"
+log "Setup complete. For DigitalOcean deployment, configure .env.production and run: docker compose --env-file .env.production -f docker-compose.production.yml up -d --build"
 log "Docker group access is root-equivalent; only add trusted users to that group."

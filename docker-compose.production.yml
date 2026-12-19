@@ -1,0 +1,161 @@
+services:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        VITE_API_URL: ""
+    image: corelit-frontend:production
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  api:
+    image: corelit-backend:production
+    build: ./backend
+    restart: unless-stopped
+    init: true
+    command: gunicorn --bind 0.0.0.0:5000 --worker-class gthread --workers 1 --threads 4 --timeout 1800 --access-logfile - --error-logfile - app:app
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      UPLOAD_DIR: /data/uploads
+      TRAINING_DATA_DIR: /data/training_data
+      MODEL_DIR: /models
+      CORE_SEGMENTATION_MODEL: /models/best.pt
+      LITHOLOGY_MODEL: /models/lithology-dcid35.pt
+      CORE_BASE_MODEL: ${CORE_BASE_MODEL:-yolo11n-seg.pt}
+      CORE_SEGMENTATION_CONFIDENCE: ${CORE_SEGMENTATION_CONFIDENCE:-0.25}
+      CORE_SEGMENTATION_IMAGE_SIZE: ${CORE_SEGMENTATION_IMAGE_SIZE:-1024}
+      CORE_SEGMENTATION_CORE_CLASS: ${CORE_SEGMENTATION_CORE_CLASS:-core_run}
+      CORE_MM_PER_PIXEL: ${CORE_MM_PER_PIXEL:-}
+      TRAINING_ARCHIVE_MAX_BYTES: ${TRAINING_ARCHIVE_MAX_BYTES:-8589934592}
+      TRAINING_ARCHIVE_MAX_UNPACKED_BYTES: ${TRAINING_ARCHIVE_MAX_UNPACKED_BYTES:-32212254720}
+      CORS_ORIGINS: https://core-lit.stragebit.io
+    volumes:
+      - uploads:/data/uploads
+      - ./model_weights:/models
+      - ./training_data:/data/training_data
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  worker:
+    image: corelit-backend:production
+    build: ./backend
+    restart: unless-stopped
+    init: true
+    command: celery -A app.celery worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-1}
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      UPLOAD_DIR: /data/uploads
+      MODEL_DIR: /models
+      CORE_SEGMENTATION_MODEL: /models/best.pt
+      LITHOLOGY_MODEL: /models/lithology-dcid35.pt
+      CORE_SEGMENTATION_CONFIDENCE: ${CORE_SEGMENTATION_CONFIDENCE:-0.25}
+      CORE_SEGMENTATION_IMAGE_SIZE: ${CORE_SEGMENTATION_IMAGE_SIZE:-1024}
+      CORE_SEGMENTATION_CORE_CLASS: ${CORE_SEGMENTATION_CORE_CLASS:-core_run}
+      CORE_MM_PER_PIXEL: ${CORE_MM_PER_PIXEL:-}
+    volumes:
+      - uploads:/data/uploads
+      - ./model_weights:/models:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  training-worker:
+    image: corelit-backend:production
+    build: ./backend
+    restart: unless-stopped
+    init: true
+    command: celery -A app.celery worker --loglevel=info --queues=training --concurrency=1
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      TRAINING_DATA_DIR: /data/training_data
+      MODEL_DIR: /models
+      CORE_SEGMENTATION_MODEL: /models/best.pt
+      LITHOLOGY_MODEL: /models/lithology-dcid35.pt
+      CORE_BASE_MODEL: ${CORE_BASE_MODEL:-yolo11n-seg.pt}
+    volumes:
+      - ./training_data:/data/training_data:ro
+      - ./model_weights:/models
+    depends_on:
+      api:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      CADDY_BASIC_AUTH_USER: ${CADDY_BASIC_AUTH_USER:?Set CADDY_BASIC_AUTH_USER in .env.production}
+      CADDY_BASIC_AUTH_HASH: ${CADDY_BASIC_AUTH_HASH:?Set CADDY_BASIC_AUTH_HASH in .env.production}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+volumes:
+  mysql_data:
+  redis_data:
+  uploads:
+  caddy_data:
+  caddy_config:

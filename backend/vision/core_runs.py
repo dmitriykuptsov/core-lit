@@ -148,14 +148,43 @@ def extract_core_runs(image_path, output_dir, model_path=None):
     return tray_box, detected
 
 
-def train_model(dataset_yaml, output_dir, epochs=100, image_size=640, batch=1, device=None, workers=0):
+def train_model(dataset_yaml, output_dir, epochs=100, image_size=640, batch=1, device=None, workers=0, progress_callback=None, base_model=None):
     """Fine-tune the pretrained YOLO11 segmentation model on a labeled dataset."""
     try:
         from ultralytics import YOLO
     except ImportError as exc:
         raise RuntimeError("Install the backend ML requirements before training.") from exc
 
-    model = YOLO(os.getenv("CORE_BASE_MODEL", "yolo11n-seg.pt"))
+    model = YOLO(str(base_model or os.getenv("CORE_BASE_MODEL", "yolo11n-seg.pt")))
+    if progress_callback:
+        def on_train_batch_end(trainer):
+            total_batches = max(1, int(getattr(trainer, "nb", 1)))
+            batch_index = min(total_batches, int(getattr(trainer, "batch_i", 0)) + 1)
+            total_epochs = max(1, int(getattr(trainer, "epochs", epochs)))
+            epoch = int(getattr(trainer, "epoch", 0)) + 1
+            percent = min(99, ((epoch - 1 + batch_index / total_batches) / total_epochs) * 100)
+            progress_callback({
+                "stage": "training",
+                "percent": round(percent, 1),
+                "epoch": epoch,
+                "epochs": total_epochs,
+                "batch": batch_index,
+                "batches": total_batches,
+            })
+
+        def on_fit_epoch_end(trainer):
+            epoch = int(getattr(trainer, "epoch", 0)) + 1
+            total_epochs = max(1, int(getattr(trainer, "epochs", epochs)))
+            progress_callback({
+                "stage": "validating",
+                "percent": round(min(99, epoch / total_epochs * 100), 1),
+                "epoch": epoch,
+                "epochs": total_epochs,
+                "message": f"YOLO epoch {epoch}/{total_epochs} validation finished.",
+            })
+
+        model.add_callback("on_train_batch_end", on_train_batch_end)
+        model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
     options = {
         "data": str(dataset_yaml), "epochs": epochs, "imgsz": image_size,
         "batch": batch, "workers": workers, "cache": False,

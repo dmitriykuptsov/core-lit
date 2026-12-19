@@ -5,9 +5,10 @@ import AppHeader from './components/AppHeader.vue'
 import CoreSegmentationReview from './components/CoreSegmentationReview.vue'
 import CoreUploadView from './components/CoreUploadView.vue'
 import LithologyReview from './components/LithologyReview.vue'
+import TrainingCenter from './components/TrainingCenter.vue'
 import { locale, tr } from './i18n/index.js'
 
-const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'
+const apiUrl = import.meta.env.VITE_API_URL ?? 'http://localhost:5000'
 const view = ref('library')
 const analyses = ref([])
 const libraryFilters = ref({ project_id: '', borehole_id: '', depth_from: '', depth_to: '' })
@@ -91,6 +92,15 @@ function showLibrary() {
   clearInterval(pollTimer)
   view.value = 'library'
   loadLibrary()
+}
+
+function navigate(viewName) {
+  if (viewName === 'training') {
+    clearInterval(pollTimer)
+    view.value = 'training'
+    return
+  }
+  showLibrary()
 }
 
 function beginNewAnalysis() {
@@ -481,9 +491,10 @@ onBeforeUnmount(() => clearInterval(pollTimer))
 
 <template>
   <main class="shell">
-    <AppHeader :active-view="view" @navigate="showLibrary" @new-analysis="beginNewAnalysis" />
+    <AppHeader :active-view="view" @navigate="navigate" @new-analysis="beginNewAnalysis" />
     <AnalysisLibrary v-if="view === 'library'" :analyses="analyses" :projects="projects" :filters="libraryFilters" :page="libraryPage" :page-size="libraryPageSize" :total="libraryTotal" :loading="loadingLibrary" :error="libraryError" :api-url="apiUrl" @open="openAnalysis" @new-analysis="beginNewAnalysis" @search="searchLibrary" @page-change="changeLibraryPage" />
     <CoreUploadView v-else-if="view === 'new'" :uploading="uploading" :error="uploadError" @upload="startAnalysis" @upload-error="uploadError = $event" />
+    <TrainingCenter v-else-if="view === 'training'" />
     <template v-else-if="view === 'review' && job">
       <CoreSegmentationReview :job="job" :api-url="apiUrl" :segmenting="segmenting" :saving-segment-id="savingSegmentId" :saving-metadata-segment-id="savingMetadataSegmentId" :projects="projects" :catalog-saving="catalogSaving || loadingProjects" :catalog-error="catalogError" :error="error" @navigate="showLibrary" @retry-segmentation="retrySegmentation" @save-measurements="saveSegmentMeasurements" @save-core-metadata="saveCoreMetadata" @create-project="createProject" @rename-project="renameProject" @delete-project="deleteProject" @create-borehole="createBorehole" @rename-borehole="renameBorehole" @delete-borehole="deleteBorehole" />
       <section v-if="job.core_segments?.length" class="classifier-launch">

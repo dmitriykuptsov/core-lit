@@ -22,12 +22,17 @@ services:
       - ./backend:/app
       - uploads:/data/uploads
       - ./model_weights:/models
+      - ./training_data:/data/training_data
     environment:
       - DATABASE_URL=mysql+pymysql://corelit:corelit@mysql:3306/corelit
       - CELERY_BROKER_URL=redis://redis:6379/0
       - UPLOAD_DIR=/data/uploads
       - CORE_SEGMENTATION_MODEL=${CORE_SEGMENTATION_MODEL:-/models/best.pt}
       - LITHOLOGY_MODEL=/models/lithology-dcid35.pt
+      - TRAINING_DATA_DIR=/data/training_data
+      - TRAINING_ARCHIVE_MAX_BYTES=${TRAINING_ARCHIVE_MAX_BYTES:-8589934592}
+      - TRAINING_ARCHIVE_MAX_UNPACKED_BYTES=${TRAINING_ARCHIVE_MAX_UNPACKED_BYTES:-32212254720}
+      - MODEL_DIR=/models
       - FLASK_APP=app
     depends_on:
       mysql:
@@ -61,22 +66,46 @@ services:
       redis:
         condition: service_healthy
 
+  training-worker:
+    image: corelit-backend:local
+    pull_policy: never
+    command: celery -A app.celery worker --loglevel=info --queues=training --concurrency=1
+    volumes:
+      - ./backend:/app
+      - ./training_data:/data/training_data:ro
+      - ./model_weights:/models
+    environment:
+      - DATABASE_URL=mysql+pymysql://corelit:corelit@mysql:3306/corelit
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - TRAINING_DATA_DIR=/data/training_data
+      - MODEL_DIR=/models
+      - CORE_SEGMENTATION_MODEL=${CORE_SEGMENTATION_MODEL:-/models/best.pt}
+      - LITHOLOGY_MODEL=/models/lithology-dcid35.pt
+      - CORE_BASE_MODEL=${CORE_BASE_MODEL:-yolo11n-seg.pt}
+    depends_on:
+      api:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   trainer:
     profiles: [training]
     build: ./backend
-    command: python -m vision.train /data/core_data/core_data.yaml --output /models --epochs ${CORE_TRAIN_EPOCHS:-100} --imgsz ${CORE_TRAIN_IMAGE_SIZE:-640} --batch ${CORE_TRAIN_BATCH:-1}
+    command: python -m vision.train /data/training_data/core_data/core_data.yaml --output /models --epochs ${CORE_TRAIN_EPOCHS:-100} --imgsz ${CORE_TRAIN_IMAGE_SIZE:-640} --batch ${CORE_TRAIN_BATCH:-1}
     volumes:
       - ./backend:/app
-      - ./training_data:/data/core_data:ro
+      - ./training_data:/data/training_data:ro
       - ./model_weights:/models
 
   lithology-trainer:
     profiles: [training]
     build: ./backend
-    command: python -m vision.train_lithology /data/DCID-512-35 --output /models/lithology-dcid35.pt --epochs ${LITHOLOGY_TRAIN_EPOCHS:-15} --batch ${LITHOLOGY_TRAIN_BATCH:-16} --workers ${LITHOLOGY_TRAIN_WORKERS:-2}
+    command: python -m vision.train_lithology /data/training_data/DCID-512-35 --output /models/lithology-dcid35.pt --epochs ${LITHOLOGY_TRAIN_EPOCHS:-15} --batch ${LITHOLOGY_TRAIN_BATCH:-16} --workers ${LITHOLOGY_TRAIN_WORKERS:-2}
     volumes:
       - ./backend:/app
-      - ./training_data:/data:ro
+      - ./training_data:/data/training_data:ro
       - ./model_weights:/models
     environment:
       - LITHOLOGY_MODEL=/models/lithology-dcid35.pt

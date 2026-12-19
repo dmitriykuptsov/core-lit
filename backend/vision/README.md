@@ -25,7 +25,7 @@ image and labels must share the same basename.
 Example `core_data.yaml`:
 
 ```yaml
-path: /data/core_data
+path: /data/training_data/core_data
 train: images/train
 val: images/val
 names: [tray, core_run]
@@ -57,11 +57,12 @@ derived dataset.
 Install `backend/requirements.txt`, then run from the `backend` directory:
 
 ```bash
-python -m vision.train /data/core_data/core_data.yaml --output /models --epochs 100 --imgsz 640 --batch 1
+python -m vision.train /data/training_data/core_data/core_data.yaml --output /models --epochs 100 --imgsz 640 --batch 1
 ```
 
 The trainer fine-tunes the pretrained `yolo11n-seg.pt` model and copies the
-best checkpoint to `/models/core-runs.pt`. The conservative defaults (`640`
+best checkpoint to `/models/best.pt`. The GUI training queue publishes its
+best checkpoint atomically to the configured deployment path. Conservative defaults (`640`
 pixels, batch size `1`, zero data-loader workers, no image cache) suit machines
 with limited memory. Override the base model with `CORE_BASE_MODEL` or set
 `--device` to `0`, `cpu`, or `mps`.
