@@ -137,6 +137,7 @@ services:
       timeout: 3s
       retries: 10
 
+  # Let Caddy bind HTTP/HTTPS and manage certificates while the app starts.
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -151,11 +152,6 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    depends_on:
-      frontend:
-        condition: service_healthy
-      api:
-        condition: service_healthy
 
 volumes:
   mysql_data:

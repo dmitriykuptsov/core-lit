@@ -166,10 +166,11 @@ run_phase() {
 find_storage
 report "Activity counters show changes since the previous sample. Docker CPU includes dockerd, containerd and buildkitd."
 deployment_start=$SECONDS
-run_phase "1/4 Validate production configuration" "${compose[@]}" config --quiet
-run_phase "2/4 Build backend for the API and both workers" "${compose[@]}" build api
-run_phase "3/4 Build frontend" "${compose[@]}" build frontend
-run_phase "4/4 Start services and wait for health checks" "${compose[@]}" up -d --no-build --wait || {
+run_phase "1/5 Validate production configuration" "${compose[@]}" config --quiet
+run_phase "2/5 Start Caddy on ports 80 and 443" "${compose[@]}" up -d --no-build --no-deps caddy
+run_phase "3/5 Build backend for the API and both workers" "${compose[@]}" build api
+run_phase "4/5 Build frontend" "${compose[@]}" build frontend
+run_phase "5/5 Start services and wait for health checks" "${compose[@]}" up -d --no-build --wait || {
   status=$?
   if command -v timeout >/dev/null; then
     timeout -k 1 8 "${compose[@]}" ps --all || true
