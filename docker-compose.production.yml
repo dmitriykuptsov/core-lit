@@ -58,7 +58,7 @@ services:
     pull_policy: never
     restart: unless-stopped
     init: true
-    command: celery -A app.celery worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-1}
+    command: python -m celery -A app.celery worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-1}
     environment:
       CORELIT_INITIALIZE_STORAGE: "0"
       DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
@@ -87,7 +87,7 @@ services:
     pull_policy: never
     restart: unless-stopped
     init: true
-    command: celery -A app.celery worker --loglevel=info --queues=training --concurrency=1
+    command: python -m celery -A app.celery worker --loglevel=info --queues=training --concurrency=1
     environment:
       CORELIT_INITIALIZE_STORAGE: "0"
       DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}

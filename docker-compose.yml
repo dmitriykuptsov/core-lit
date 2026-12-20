@@ -43,7 +43,7 @@ services:
   worker:
     image: corelit-backend:local
     pull_policy: never
-    command: celery -A app.celery worker --loglevel=info
+    command: python -m celery -A app.celery worker --loglevel=info
     volumes:
       - ./backend:/app
       - uploads:/data/uploads
@@ -69,7 +69,7 @@ services:
   training-worker:
     image: corelit-backend:local
     pull_policy: never
-    command: celery -A app.celery worker --loglevel=info --queues=training --concurrency=1
+    command: python -m celery -A app.celery worker --loglevel=info --queues=training --concurrency=1
     volumes:
       - ./backend:/app
       - ./training_data:/data/training_data:ro
