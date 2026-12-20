@@ -277,10 +277,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .training-step{display:grid;place-items:center;width:36px;height:36px;border:1px solid #ead4da;border-radius:11px;background:#fbf0f2;color:var(--core-wine);font:10px 'DM Mono',monospace}
 .training-panel-heading h2{margin:4px 0 0;color:var(--core-marine);font-size:17px;font-weight:650;letter-spacing:-.4px}
 .training-panel-heading .section-kicker{font-size:8px;letter-spacing:.11em}
-.training-queue-badge,.live-indicator{display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #dce6ea;border-radius:20px;background:#f8fafb;color:#82919a;font:8px 'DM Mono',monospace;letter-spacing:.05em;white-space:nowrap}
-.training-queue-badge i,.live-indicator i{width:6px;height:6px;border-radius:50%;background:#96a6ae}
-.training-queue-badge.busy,.live-indicator.active{border-color:#ead5da;background:#fff6f7;color:var(--core-wine)}
-.training-queue-badge.busy i,.live-indicator.active i{background:var(--core-wine);box-shadow:0 0 0 3px #761f3414;animation:training-pulse 1.7s infinite}
+.training-queue-badge,.training-live-indicator{display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #dce6ea;border-radius:20px;background:#f8fafb;color:#82919a;font:8px 'DM Mono',monospace;letter-spacing:.05em;white-space:nowrap}
+.training-queue-badge i,.training-live-indicator i{width:6px;height:6px;border-radius:50%;background:#96a6ae}
+.training-queue-badge.busy,.training-live-indicator.active{border-color:#ead5da;background:#fff6f7;color:var(--core-wine)}
+.training-queue-badge.busy i,.training-live-indicator.active i{background:var(--core-wine);box-shadow:0 0 0 3px #761f3414;animation:training-pulse 1.7s infinite}
 .training-model-options{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:14px}
 .training-model-options>button{min-width:0;display:flex;align-items:center;gap:10px;padding:12px;border:1px solid #dfe8ec;border-radius:11px;background:#fbfcfd;text-align:left;cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s}
 .training-model-options>button:hover{border-color:#9db7c4;background:#f5f9fb}

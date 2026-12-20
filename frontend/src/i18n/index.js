@@ -94,6 +94,12 @@ const messagesUz = {
 }
 
 export function localizeMessage(message) {
+  if (message === "No module named 'vision'") {
+    return tr(
+      'Воркер не смог загрузить модуль vision. Проверьте команду запуска Celery на сервере.',
+      'Worker vision modulini yuklay olmadi. Serverda Celery ishga tushirish buyrug‘ini tekshiring.',
+    )
+  }
   if (!message || locale.value !== 'uz') return message || ''
   const value = String(message)
   if (value.startsWith('Набор данных не готов к обучению:')) return 'Ma’lumotlar to‘plami o‘qitishga tayyor emas. Papkalar va belgilarni tekshiring.'

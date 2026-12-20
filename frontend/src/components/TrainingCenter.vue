@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { localizeMessage, tr } from '../i18n/index.js'
 
 const apiUrl = import.meta.env.VITE_API_URL ?? 'http://localhost:5000'
@@ -18,10 +18,15 @@ const uploadProgress = ref(0)
 const uploadStage = ref('')
 const error = ref('')
 const notice = ref('')
+const loadErrors = reactive({ jobs: '', models: '', datasets: '' })
+const alertMessage = computed(() => error.value || loadErrors.jobs || loadErrors.datasets || loadErrors.models)
+const submittedJobId = ref(null)
 const archiveInput = ref(null)
 const modelActionId = ref(null)
 const deleteTarget = ref(null)
 let pollTimer
+let polling = false
+let revision = 0
 
 const supportedDatasets = computed(() => datasets.value.filter((item) => item.model_type === modelType.value))
 const selectedDataset = computed(() => supportedDatasets.value[0] || null)
@@ -85,43 +90,49 @@ function stageName(stage) {
   return labels[stage] || tr('Ожидание воркера', 'Worker kutilmoqda')
 }
 
-async function refresh({ quiet = false } = {}) {
-  if (refreshing.value) return
-  refreshing.value = true
-  if (!quiet) error.value = ''
+async function requestJson(path, fallback, options) {
+  let response
   try {
-    const [datasetResponse, jobResponse, modelResponse] = await Promise.all([
-      fetch(`${apiUrl}/api/training/datasets`),
-      fetch(`${apiUrl}/api/training/jobs?limit=20`),
-      fetch(`${apiUrl}/api/models`),
-    ])
-    const [datasetData, jobData, modelData] = await Promise.all([datasetResponse, jobResponse, modelResponse].map((response) => response.json()))
-    if (!datasetResponse.ok) throw new Error(datasetData.error || tr('Не удалось проверить обучающие данные.', 'O‘quv ma’lumotlarini tekshirib bo‘lmadi.'))
-    if (!jobResponse.ok) throw new Error(jobData.error || tr('Не удалось загрузить историю обучения.', 'O‘qitish tarixini yuklab bo‘lmadi.'))
-    if (!modelResponse.ok) throw new Error(modelData.error || tr('Не удалось загрузить библиотеку моделей.', 'Modellar kutubxonasini yuklab bo‘lmadi.'))
-    datasets.value = datasetData.items || []
-    jobs.value = jobData.items || []
-    models.value = modelData.items || []
-    if (!supportedDatasets.value.length) modelType.value = 'core_segmentation'
-  } catch (err) {
-    if (!quiet) error.value = localizeMessage(err.message || '')
-  } finally {
-    refreshing.value = false
+    response = await fetch(`${apiUrl}${path}`, options)
+  } catch {
+    throw new Error(fallback)
   }
+  // The proxy can return an empty body or HTML during an API restart.
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data || typeof data !== 'object' || Array.isArray(data)) {
+    if (typeof data?.error === 'string' && data.error) throw new Error(localizeMessage(data.error))
+    throw new Error(response.ok ? fallback : `${fallback} (HTTP ${response.status})`)
+  }
+  return data
 }
 
-async function pollJobs() {
+async function refresh({ quiet = false, statusOnly = false } = {}) {
+  if (statusOnly && (polling || refreshing.value || scheduling.value || modelActionId.value)) return
+  if (statusOnly) polling = true
+  else refreshing.value = true
+  if (!quiet) error.value = ''
+  const current = ++revision
+  // Keep the last valid data for each list if another endpoint is unavailable.
+  async function update(key, target, path, fallback) {
+    try {
+      const data = await requestJson(path, fallback)
+      if (!Array.isArray(data.items)) throw new Error(fallback)
+      if (current !== revision) return
+      target.value = data.items
+      loadErrors[key] = ''
+    } catch (err) {
+      if (current === revision) loadErrors[key] = err.message
+    }
+  }
   try {
-    const [jobResponse, modelResponse] = await Promise.all([
-      fetch(`${apiUrl}/api/training/jobs?limit=20`),
-      fetch(`${apiUrl}/api/models`),
+    await Promise.all([
+      update('jobs', jobs, '/api/training/jobs?limit=20', tr('Не удалось обновить статус обучения. Повторим автоматически.', 'O‘qitish holatini yangilab bo‘lmadi. Avtomatik qayta urinib ko‘ramiz.')),
+      update('models', models, '/api/models', tr('Не удалось загрузить библиотеку моделей.', 'Modellar kutubxonasini yuklab bo‘lmadi.')),
+      !statusOnly && update('datasets', datasets, '/api/training/datasets', tr('Не удалось проверить обучающие данные.', 'O‘quv ma’lumotlarini tekshirib bo‘lmadi.')),
     ])
-    const [data, modelData] = await Promise.all([jobResponse.json(), modelResponse.json()])
-    if (!jobResponse.ok) throw new Error(data.error || '')
-    jobs.value = data.items || []
-    if (modelResponse.ok) models.value = modelData.items || []
-  } catch (err) {
-    if (!activeJob.value) error.value = localizeMessage(err.message || '')
+  } finally {
+    if (statusOnly) polling = false
+    else refreshing.value = false
   }
 }
 
@@ -131,7 +142,8 @@ async function scheduleTraining() {
   error.value = ''
   notice.value = ''
   try {
-    const response = await fetch(`${apiUrl}/api/training/jobs`, {
+    const fallback = tr('Не удалось подтвердить запуск. Проверьте историю обучения.', 'Ishga tushirishni tasdiqlab bo‘lmadi. O‘qitish tarixini tekshiring.')
+    const data = await requestJson('/api/training/jobs', fallback, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -142,12 +154,14 @@ async function scheduleTraining() {
         batch_size: Number(batchSize.value),
       }),
     })
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.error || tr('Не удалось поставить обучение в очередь.', 'O‘qitishni navbatga qo‘shib bo‘lmadi.'))
-    notice.value = tr('Обучение добавлено в очередь. Статус будет обновляться автоматически.', 'O‘qitish navbatga qo‘shildi. Holat avtomatik yangilanadi.')
-    await refresh({ quiet: true })
+    if (!data.id || !data.status) throw new Error(fallback)
+    // A poll started before this POST could otherwise erase the new job.
+    revision++
+    jobs.value = [data, ...jobs.value.filter(job => job.id !== data.id)]
+    submittedJobId.value = data.id
+    loadErrors.jobs = ''
   } catch (err) {
-    error.value = localizeMessage(err.message || '')
+    error.value = err.message
   } finally {
     scheduling.value = false
   }
@@ -158,13 +172,11 @@ async function activateModel(model) {
   modelActionId.value = model.id
   error.value = ''
   try {
-    const response = await fetch(`${apiUrl}/api/models/${model.id}/activate`, { method: 'POST' })
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.error || tr('Не удалось активировать модель.', 'Modelni faollashtirib bo‘lmadi.'))
+    await requestJson(`/api/models/${model.id}/activate`, tr('Не удалось активировать модель.', 'Modelni faollashtirib bo‘lmadi.'), { method: 'POST' })
     notice.value = tr(`Активна модель «${model.name}».`, `«${model.name}» modeli faollashtirildi.`)
     await refresh({ quiet: true })
   } catch (err) {
-    error.value = localizeMessage(err.message || '')
+    error.value = err.message
   } finally {
     modelActionId.value = null
   }
@@ -176,16 +188,14 @@ async function deleteModel() {
   modelActionId.value = model.id
   error.value = ''
   try {
-    const response = await fetch(`${apiUrl}/api/models/${model.id}`, { method: 'DELETE' })
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.error || tr('Не удалось удалить модель.', 'Modelni o‘chirib bo‘lmadi.'))
+    const data = await requestJson(`/api/models/${model.id}`, tr('Не удалось удалить модель.', 'Modelni o‘chirib bo‘lmadi.'), { method: 'DELETE' })
     notice.value = data.active_model
       ? tr(`Модель удалена. Активирована «${data.active_model}».`, `Model o‘chirildi. «${data.active_model}» faollashtirildi.`)
       : tr('Модель удалена из библиотеки.', 'Model kutubxonadan o‘chirildi.')
     deleteTarget.value = null
     await refresh({ quiet: true })
   } catch (err) {
-    error.value = localizeMessage(err.message || '')
+    error.value = err.message
   } finally {
     modelActionId.value = null
   }
@@ -270,10 +280,14 @@ function uploadArchive(file) {
     uploadStage.value = 'processing'
   })
   xhr.addEventListener('load', async () => {
-    let data = {}
-    try { data = JSON.parse(xhr.responseText || '{}') } catch { /* show a friendly fallback below */ }
+    let data
+    try { data = JSON.parse(xhr.responseText) } catch { data = null }
     if (xhr.status < 200 || xhr.status >= 300) {
-      error.value = uploadErrorMessage(data.error || tr('Не удалось обработать ZIP-архив.', 'ZIP arxivini qayta ishlab bo‘lmadi.'))
+      error.value = uploadErrorMessage(data?.error || '')
+      return
+    }
+    if (data?.image_count == null || data.class_count == null) {
+      error.value = tr('Не удалось подтвердить загрузку. Обновите данные.', 'Yuklashni tasdiqlab bo‘lmadi. Ma’lumotlarni yangilang.')
       return
     }
     const count = Number(data.image_count || 0).toLocaleString()
@@ -298,11 +312,10 @@ function onArchiveSelected(event) {
   uploadArchive(event.target.files?.[0])
 }
 
-onMounted(async () => {
+onMounted(() => {
   loading.value = true
-  await refresh()
-  loading.value = false
-  pollTimer = window.setInterval(pollJobs, 3000)
+  refresh().finally(() => { loading.value = false })
+  pollTimer = window.setInterval(() => refresh({ quiet: true, statusOnly: true }), 3000)
 })
 onBeforeUnmount(() => window.clearInterval(pollTimer))
 </script>
@@ -318,8 +331,11 @@ onBeforeUnmount(() => window.clearInterval(pollTimer))
       <button class="training-refresh" :disabled="refreshing || uploading" @click="refresh()"><span>↻</span>{{ refreshing ? tr('Проверка…', 'Tekshirilmoqda…') : tr('Обновить данные', 'Ma’lumotlarni yangilash') }}</button>
     </div>
 
-    <div v-if="error" class="training-alert error">{{ error }}</div>
-    <div v-if="notice" class="training-alert success">{{ notice }}</div>
+    <div v-if="alertMessage" class="training-alert error" role="alert">{{ alertMessage }}</div>
+    <div v-else-if="activeJob?.status === 'queued' && activeJob.id === submittedJobId" class="training-alert success" role="status">
+      {{ tr('Обучение добавлено в очередь. Статус будет обновляться автоматически.', 'O‘qitish navbatga qo‘shildi. Holat avtomatik yangilanadi.') }}
+    </div>
+    <div v-else-if="notice" class="training-alert success" role="status">{{ notice }}</div>
 
     <div class="training-layout">
       <section class="training-panel training-setup">
@@ -339,8 +355,8 @@ onBeforeUnmount(() => window.clearInterval(pollTimer))
 
         <div v-if="loading" class="training-dataset-card loading-card"><span class="training-spinner"></span>{{ tr('Проверяем папки и разметку…', 'Papkalar va belgilar tekshirilmoqda…') }}</div>
         <div v-else-if="selectedDataset" class="training-dataset-card" :class="{ ready: selectedDataset.ready }">
-          <div class="dataset-card-top"><span class="dataset-glyph">{{ selectedDataset.ready ? '✓' : '!' }}</span><div><b>{{ selectedDataset.name }}</b><small>{{ tr('ЛОКАЛЬНЫЙ НАБОР ДАННЫХ', 'MAHALLIY MA’LUMOTLAR TO‘PLAMI') }}</small></div><span class="dataset-state">{{ selectedDataset.ready ? tr('ГОТОВ', 'TAYYOR') : tr('НУЖНЫ ДАННЫЕ', 'MA’LUMOT KERAK') }}</span></div>
-          <p>{{ selectedDataset.description }}</p>
+          <div class="dataset-card-top"><span class="dataset-glyph">{{ selectedDataset.ready ? '✓' : '!' }}</span><div><b>{{ modelType === 'lithology' ? tr('Классификатор литологии DCID', 'DCID litologiya klassifikatori') : tr('Сегментация ящика и керна', 'Quti va kern segmentatsiyasi') }}</b><small>{{ tr('ЛОКАЛЬНЫЙ НАБОР ДАННЫХ', 'MAHALLIY MA’LUMOTLAR TO‘PLAMI') }}</small></div><span class="dataset-state">{{ selectedDataset.ready ? tr('ГОТОВ', 'TAYYOR') : tr('НУЖНЫ ДАННЫЕ', 'MA’LUMOT KERAK') }}</span></div>
+          <p>{{ modelType === 'lithology' ? tr('Изображения сгруппированы по классам литологии.', 'Rasmlar litologiya sinflari bo‘yicha guruhlangan.') : tr('Разметка YOLO для классов tray и core_run.', 'tray va core_run sinflari uchun YOLO belgilari.') }}</p>
           <div v-if="selectedDataset.ready" class="dataset-stats"><span><b>{{ selectedDataset.image_count?.toLocaleString() || 0 }}</b>{{ tr('изображений', 'rasm') }}</span><span><b>{{ selectedDataset.class_count }}</b>{{ tr('классов', 'sinf') }}</span><span v-if="selectedDataset.annotation_count"><b>{{ selectedDataset.annotation_count.toLocaleString() }}</b>{{ tr('разметок', 'belgi') }}</span></div>
           <div v-else class="dataset-reason">{{ datasetReason(selectedDataset) }}</div>
         </div>
@@ -372,7 +388,7 @@ onBeforeUnmount(() => window.clearInterval(pollTimer))
 
       <aside class="training-side">
         <section class="training-panel live-training-panel">
-          <div class="training-panel-heading compact"><div><span class="section-kicker">{{ tr('СОСТОЯНИЕ', 'HOLATI') }}</span><h2>{{ tr('Текущий запуск', 'Joriy ishga tushirish') }}</h2></div><span class="live-indicator" :class="{ active: activeJob }"><i></i>{{ activeJob ? tr('LIVE', 'JONLI') : tr('ОЖИДАНИЕ', 'KUTISH') }}</span></div>
+          <div class="training-panel-heading compact"><div><span class="section-kicker">{{ tr('СОСТОЯНИЕ', 'HOLATI') }}</span><h2>{{ tr('Текущий запуск', 'Joriy ishga tushirish') }}</h2></div><span class="training-live-indicator" :class="{ active: activeJob }"><i></i>{{ activeJob ? tr('LIVE', 'JONLI') : tr('ОЖИДАНИЕ', 'KUTISH') }}</span></div>
           <div v-if="activeJob" class="live-job">
             <div class="live-job-title"><span class="live-model-icon">{{ activeJob.model_type === 'lithology' ? '◈' : '◫' }}</span><div><b>{{ modelName(activeJob.model_type) }}</b><small>{{ activeJob.id.slice(0, 8) }} · {{ messageForStatus(activeJob.status) }}</small></div></div>
             <div class="training-progress-meta"><span>{{ stageName(activeJob.progress?.stage) }}</span><b>{{ progressPercent.toFixed(0) }}%</b></div>

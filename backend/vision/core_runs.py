@@ -172,6 +172,9 @@ def train_model(dataset_yaml, output_dir, epochs=100, image_size=640, batch=1, d
         def on_fit_epoch_end(trainer):
             epoch = int(getattr(trainer, "epoch", 0)) + 1
             total_epochs = max(1, int(getattr(trainer, "epochs", epochs)))
+            # Final checkpoint evaluation can fire this callback after the last epoch.
+            if epoch > total_epochs:
+                return
             progress_callback({
                 "stage": "validating",
                 "percent": round(min(99, epoch / total_epochs * 100), 1),
