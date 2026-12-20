@@ -36,7 +36,7 @@ services:
       CORE_MM_PER_PIXEL: ${CORE_MM_PER_PIXEL:-}
       TRAINING_ARCHIVE_MAX_BYTES: ${TRAINING_ARCHIVE_MAX_BYTES:-8589934592}
       TRAINING_ARCHIVE_MAX_UNPACKED_BYTES: ${TRAINING_ARCHIVE_MAX_UNPACKED_BYTES:-32212254720}
-      CORS_ORIGINS: https://core-lit.stragebit.io
+      CORS_ORIGINS: https://core-lit.strangebit.io
     volumes:
       - uploads:/data/uploads
       - ./model_weights:/models

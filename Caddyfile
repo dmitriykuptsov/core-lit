@@ -1,4 +1,4 @@
-core-lit.stragebit.io {
+core-lit.strangebit.io {
 	encode zstd gzip
 	basic_auth {
 		{$CADDY_BASIC_AUTH_USER} {$CADDY_BASIC_AUTH_HASH}
