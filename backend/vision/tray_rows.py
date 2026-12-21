@@ -1,4 +1,4 @@
-"""Five-channel trays with light dividers. Geometry is inferred on a thumbnail.
+"""Trays with light dividers. Geometry is inferred on a thumbnail.
 
 The detector deliberately abstains when the repeated divider pattern is weak.
 Its masks refer to the original photograph, never to a colour-corrected crop.
@@ -25,23 +25,52 @@ def _deskew(image):
     return cv2.warpAffine(image, transform, (width, height), borderMode=cv2.BORDER_REPLICATE), transform
 
 
-def _divider_grid(signal):
-    """Find four regularly spaced ridges brighter than the intervening lanes."""
+def _divider_grid(signal, lab):
+    """Score consecutive bright dividers over pitches supported by the image."""
     h, w = signal.shape
     profile = np.median(signal[:, w // 6:-w // 6], axis=1)
+    # Locate cool reference cards at the outer edges.
+    cap = h // 5
+    margin = (lab[:, :, 2] < 125).mean(axis=1) > 0.50
+    # Use contiguous groups in the outer portion only.
+    top = _longest_span(margin[:cap])
+    base = _longest_span(margin[-cap:][::-1])
+    first = top[1] if top[1] - top[0] > h * 0.035 else 0
+    end = h - (base[1] if base[1] - base[0] > h * 0.035 else 0)
     best = None
-    # Search position and pitch together. Leave space for the two outside rows.
-    for pitch in range(max(12, h // 11, w // 24), int(h / 4.6) + 1):
+    # Leave room for a lane at either end. Two internal dividers are the
+    # minimum evidence for spacing. Smaller or ambiguous layouts go to YOLO.
+    for pitch in range(max(12, w // 48), h // 3 + 1):
         smooth = cv2.blur(profile, (1, max(3, pitch // 9))).ravel()
-        starts = np.arange(int(0.8 * pitch), h - int(3.8 * pitch))
-        if not starts.size:
-            continue
-        peaks = starts[:, None] + pitch * np.arange(4)
-        contrast = smooth[peaks] - (smooth[peaks - pitch // 2] + smooth[peaks + pitch // 2]) / 2
-        scores = contrast.mean(axis=1) + contrast.min(axis=1)
-        i = np.argmax(scores)
-        if contrast[i].min() >= 16 and (best is None or scores[i] > best[0]):
-            best = scores[i], peaks[i], pitch
+        half = pitch // 2
+        ridge = smooth[half:-half]
+        # A rail should stand out from both channels and have narrower
+        # shoulders than a broad patch of pale rock.
+        strength = ridge - np.maximum(smooth[:-2 * half], smooth[2 * half:])
+        shoulder = round(pitch * 0.28)
+        sides = (smooth[half - shoulder:-half - shoulder] +
+                 smooth[half + shoulder:shoulder - half]) / 2
+        strength = np.minimum(strength, ridge - sides + 4)
+        starts = np.flatnonzero(strength > 14) + half
+        starts = starts[starts >= first + pitch * 0.92]
+        scores = np.zeros(len(starts))
+        offset = 0
+        while starts.size:
+            last = starts + offset
+            valid = last < end - pitch * 0.92
+            starts, last, scores = starts[valid], last[valid], scores[valid]
+            contrast = strength[last - half]
+            keep = contrast > 14
+            starts, last = starts[keep], last[keep]
+            scores = scores[keep] + np.minimum(contrast[keep], 85)
+            if starts.size and offset and offset + 2 * pitch >= h * 0.5:
+                # Prefer a centred sequence over one shifted onto the header or ruler.
+                quality = scores - 58 * np.abs(starts + last - first - end) / pitch
+                i = np.argmax(quality)
+                quality *= pitch ** 0.60
+                if best is None or quality[i] > best[0]:
+                    best = quality[i], np.arange(starts[i], last[i] + 1, pitch), pitch
+            offset += pitch
     return None if best is None else best[1:]
 
 
@@ -64,7 +93,7 @@ def _fit_dividers(signal, peaks, pitch):
                 continue
             local.append(((breaks[index] + breaks[index + 1]) / 2,
                           peak - radius + start, peak - radius + end))
-        if len(local) < 8:
+        if len(local) < 7:
             return None
         points = np.array(local)
         fit = np.polyfit(points[:, 0], points[:, 1:], 1)
@@ -85,14 +114,47 @@ def _longest_span(valid):
     return int(starts[i]), int(ends[i])
 
 
-def _lane_masks(image):
+def _run_extent(core, texture, lab, pitch, min_width, prediction):
+    """Find supported ends without cutting the run at internal gaps or tags."""
+    # Bare wood may have isolated scratches or knots. Require a neighbourhood
+    # with sustained detail, relative to the stronger patches in this lane.
+    strength = (core & (texture > 6)).sum(axis=0, dtype=np.float32) / pitch
+    density = cv2.blur(strength, (1, round(0.4 * pitch))).ravel()
+    threshold = max(0.045, 0.30 * np.percentile(density, 85))
+    supported = density > threshold
+    if prediction is not None:
+        # A model mask can support smoother rock, but never a featureless floor.
+        agreement = (prediction & core).sum(axis=0) > 0.20 * pitch
+        supported |= agreement & (density > 0.65 * threshold)
+    detail = core & (texture > 4) & supported
+    columns = np.flatnonzero(detail.sum(axis=0) > 0.06 * pitch)
+    if len(columns) < min_width:
+        return None
+    left, right = columns[0], columns[-1]
+    # A dark wall or a knot in the wood can trigger the texture test. Near
+    # either end, require a patch with lightness and colour typical of this row.
+    light, _, yellow = np.median(lab[detail], axis=0)
+    material = detail & (lab[:, :, 0] > 0.4 * light) & (lab[:, :, 2] < yellow + 10)
+    density = cv2.blur(material.sum(axis=0, dtype=np.float32), (1, round(0.14 * pitch)))
+    supported = np.flatnonzero(density.ravel() > 0.08 * pitch)
+    # A long change in colour may be a different rock. Only refine the ends
+    # when the stronger evidence is nearby.
+    if supported.size:
+        if left < supported[0] <= left + pitch / 2:
+            left = supported[0]
+        if right - pitch / 2 <= supported[-1] < right:
+            right = supported[-1]
+    return left, right
+
+
+def _lane_masks(image, prediction):
     h, w = image.shape[:2]
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
     light = lab[:, :, 0]
     # Warm wood has higher Lab b* than most rock. Use relative contrast,
     # including on neutral dividers where brightness is the main signal.
-    signal = light + 1.5 * (lab[:, :, 2] - 128)
-    grid = _divider_grid(signal)
+    signal = light + 4 * (lab[:, :, 2] - 128)
+    grid = _divider_grid(signal, lab)
     if grid is None:
         return None
     peaks, pitch = grid
@@ -101,23 +163,14 @@ def _lane_masks(image):
     if borders is None:
         return None
     top, bottom = borders[:, 0], borders[:, 1]
-    # Estimate the width from continuous support across the four rails.
+    # Estimate the width from continuous support across the rails.
     x = np.arange(w)
     middle = np.rint((top + bottom) / 2).astype(int)
     gaps = np.diff(middle, axis=0)
     spacing = np.median(gaps)
     if (middle.min() < pitch // 2 or middle.max() + pitch // 2 >= h or
-            np.max(np.abs(gaps - pitch)) > 0.16 * pitch):
+            np.max(np.abs(gaps - pitch)) > 0.20 * pitch):
         return None
-    # A sixth channel would be silently lost if we accepted a subset of
-    # the dividers in a larger tray. Defer such layouts to the trained model.
-    for edge, direction in ((middle[0], -1), (middle[-1], 1)):
-        extra = edge + direction * round(spacing)
-        outside = extra + direction * (pitch // 2)
-        # Allow for the width of the outer wall and its drop shadow.
-        if outside.min() >= pitch * 0.35 and outside.max() < h - pitch * 0.35:
-            if np.median(smooth[extra, x] - smooth[outside, x]) > 16:
-                return None
     wood = smooth[middle, x]
     contrast = wood - (smooth[middle - pitch // 2, x] + smooth[middle + pitch // 2, x]) / 2
     support = (contrast > max(14, 0.35 * np.median(contrast))).mean(axis=0)
@@ -157,39 +210,56 @@ def _lane_masks(image):
         # Require distributed material and detail. An empty channel can be
         # darker than the rails but has little interior texture.
         threshold = rail - np.maximum(12, 0.43 * (rail - lane_value))
+        if prediction is not None:
+            # Relax the colour cutoff only on predicted rock inside this lane.
+            threshold = np.where(prediction, np.maximum(threshold, rail - 12), threshold)
         rock = lane & (smooth < threshold) & (light > 0.14 * lane_value)
         interior = (y > start + pitch * 0.10) & (y < end - pitch * 0.10)
-        detail = np.count_nonzero(rock & interior & (texture > 4), axis=0)
-        textured = np.flatnonzero(detail > 0.06 * pitch)
-        if (np.count_nonzero(rock) < 0.18 * np.count_nonzero(lane) or
-                len(textured) < 0.18 * (right - left)):
+        core = interior & rock
+        model_support = prediction is not None and (core & prediction).sum() > 0.45 * pitch**2
+        min_width = 0.18 * (right - left)
+        if model_support:
+            min_width = min(min_width, 1.3 * pitch)
+        if not core.any() or np.mean(texture[core] > 6) < (0.10 if model_support else 0.13):
             continue
-        # Trim plain, dark floor at the ends of a partially filled channel.
-        # Keep the span between fragments intact for the depth review.
-        rock &= (x >= textured[0] - rim) & (x <= textured[-1] + rim)
+        extent = _run_extent(core, texture, lab, pitch, min_width, prediction)
+        if extent is None:
+            continue
+        run_left, run_right = extent
+        rock &= (x >= run_left - rim) & (x <= run_right + rim)
         mask = cv2.morphologyEx(rock.astype(np.uint8), cv2.MORPH_CLOSE, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         _, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         keep = stats[:, cv2.CC_STAT_AREA] > 0.015 * pitch**2
         keep[0] = False
         mask = keep[labels] & lane
-        if (mask.sum(axis=0) > pitch * 0.15).sum() >= 0.2 * (right - left):
+        if (mask.sum(axis=0) > pitch * 0.15).sum() >= min_width:
             runs.append(mask)
     return tray, runs
 
 
-def detect_tray_rows(image):
+def detect_tray_rows(image, proposals=()):
     """Return thumbnail masks in source orientation, or None for an uncertain layout."""
     h, w = image.shape[:2]
     scale = min(1.0, 1280 / max(h, w))
     if min(h, w) * scale < 100:
         return None
     small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    prediction = None
+    if proposals:
+        prediction = np.zeros(small.shape[:2], dtype=np.uint8)
+        for mask in proposals:
+            prediction |= cv2.resize(mask, small.shape[1::-1], interpolation=cv2.INTER_NEAREST)
     vertical = h > w
     if vertical:
         small = cv2.transpose(small)
     aligned, transform = _deskew(small)
-    result = _lane_masks(aligned)
+    if prediction is not None:
+        if vertical:
+            prediction = cv2.transpose(prediction)
+        prediction = cv2.warpAffine(prediction, transform, aligned.shape[1::-1],
+                                    flags=cv2.INTER_NEAREST).astype(bool)
+    result = _lane_masks(aligned, prediction)
     if result is None:
         return None
 

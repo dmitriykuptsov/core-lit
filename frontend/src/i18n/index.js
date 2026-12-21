@@ -16,6 +16,15 @@ export function tr(russian, uzbek) {
 }
 
 const messagesUz = {
+  'Проверьте границы на снимке.': 'Rasmdagi chegaralarni tekshiring.',
+  'Не удалось сохранить разметку.': 'Belgilashni saqlab bo‘lmadi.',
+  'Не удалось удалить снимок.': 'Rasmni o‘chirib bo‘lmadi.',
+  'Не удалось удалить результаты.': 'Natijalarni o‘chirib bo‘lmadi.',
+  'Исходный снимок не найден.': 'Asl rasm topilmadi.',
+  'Подтвердите изменение участков с интервалами.': 'Intervalli bo‘laklarni o‘zgartirishni tasdiqlang.',
+  'Дождитесь завершения обработки снимка.': 'Rasmga ishlov berish tugashini kuting.',
+  'Разметка изменилась. Откройте анализ заново.': 'Belgilash o‘zgardi. Tahlilni qayta oching.',
+  'Слишком большая суммарная площадь рамок.': 'Ramkalarning umumiy maydoni juda katta.',
   'Выберите файл изображения.': 'Rasm faylini tanlang.',
   'Поддерживаемые форматы: JPG, PNG и TIFF.': 'Qo‘llab-quvvatlanadigan formatlar: JPG, PNG va TIFF.',
   'Размер изображения не должен превышать 25 МБ.': 'Rasm hajmi 25 MB dan oshmasligi kerak.',

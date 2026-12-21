@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { locale, tr } from '../i18n/index.js'
-import { translateCategory, translateLithology } from '../i18n/ru.js'
+import { lithologyKey, translateCategory, translateLithology } from '../i18n/ru.js'
 
 const props = defineProps({
   interval: { type: Object, required: true },
@@ -23,8 +23,17 @@ const categories = computed(() => {
     classes,
   }))
 })
-const isCatalogClass = computed(() => catalogClasses.value.some((item) => item.name === props.interval.lithology))
-const selectedClass = computed(() => customMode.value ? '__custom__' : isCatalogClass.value ? props.interval.lithology : '__current__')
+const catalogClass = computed(() => {
+  const raw = props.interval.lithology
+  const key = lithologyKey(raw)
+  return catalogClasses.value.find(item => item.name === raw || item.name === key)
+})
+const selectedClass = computed(() => customMode.value ? '__custom__' : catalogClass.value?.name ?? '__current__')
+
+function classLabel(item) {
+  const label = locale.value === 'uz' ? item.name_uz : item.name_ru
+  return label && label !== item.name ? label : translateLithology(item.name)
+}
 
 function update(field, event) {
   const value = event.target.type === 'number'
@@ -74,9 +83,9 @@ function displayDescription(value, lithology) {
     </div>
     <label class="field-label">{{ tr('КЛАСС ЛИТОЛОГИИ', 'LITOLOGIYA SINFI') }}
       <select class="lithology-select" :value="selectedClass" @change="selectLithology">
-        <option v-if="!isCatalogClass" value="__current__">{{ tr('Текущий класс / прогноз модели:', 'Joriy sinf / model bashorati:') }} {{ translateLithology(interval.lithology) }}</option>
+        <option v-if="!catalogClass" value="__current__">{{ tr('Текущий класс / прогноз модели:', 'Joriy sinf / model bashorati:') }} {{ translateLithology(interval.lithology) }}</option>
         <optgroup v-for="category in categories" :key="category.name" :label="category.label">
-          <option v-for="item in category.classes" :key="item.id" :value="item.name">{{ (locale === 'uz' ? item.name_uz : item.name_ru) || translateLithology(item.name) }}</option>
+          <option v-for="item in category.classes" :key="item.id" :value="item.name">{{ classLabel(item) }}</option>
         </optgroup>
         <option value="__custom__">{{ tr('Другое / ввести свой класс…', 'Boshqa / sinfni o‘zingiz kiriting…') }}</option>
       </select>

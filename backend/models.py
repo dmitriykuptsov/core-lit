@@ -38,6 +38,24 @@ class Analysis(db.Model):
         results = self._results if isinstance(self._results, dict) else {}
         self._results = {**results, "lithology_predictions": predictions}
 
+    @property
+    def detection_revision(self):
+        return self._results.get("detection_revision") if isinstance(self._results, dict) else None
+
+    @detection_revision.setter
+    def detection_revision(self, revision):
+        results = self._results if isinstance(self._results, dict) else {}
+        self._results = {**results, "detection_revision": revision}
+
+    @property
+    def predictions_by_segment(self):
+        # Older records used only sort_order. Resolve those before reordering rows.
+        ids = {s.sort_order: s.id for s in self.core_segments}
+        return {
+            item.get("core_segment_id") or ids.get(item.get("sort_order")): item
+            for item in self.lithology_predictions
+        }
+
     def to_dict(self):
         return {
             "id": self.id,
@@ -48,10 +66,11 @@ class Analysis(db.Model):
             "lithology_predictions": self.lithology_predictions,
             "tray_box": self.tray_box,
             "core_detection_method": self.core_detection_method,
+            "detection_revision": self.detection_revision,
             "segmentation_overlay_url": f"/api/analyses/{self.id}/segmentation-overlay",
             "image_url": f"/api/analyses/{self.id}/image",
             "intervals": [interval.to_dict() for interval in self.intervals],
-            "core_segments": [segment.to_dict() for segment in self.core_segments],
+            "core_segments": [segment.to_dict(self.detection_revision) for segment in self.core_segments],
         }
 
 
@@ -118,14 +137,11 @@ class CoreSegment(db.Model):
         "LithologyInterval", backref="core_segment", order_by="LithologyInterval.sort_order",
     )
 
-    def to_dict(self):
+    def archive_summary(self, revision=None):
+        url = f"/api/analyses/{self.analysis_id}/segments/{self.id}/image"
         return {
             "id": self.id,
             "sort_order": self.sort_order,
-            "x": self.x,
-            "y": self.y,
-            "width": self.width,
-            "height": self.height,
             "pixel_length": self.pixel_length,
             "length_mm": self.length_mm,
             "depth_from": self.depth_from,
@@ -134,8 +150,17 @@ class CoreSegment(db.Model):
             "project": {"id": self.project.id, "name": self.project.name} if self.project else None,
             "borehole_id": self.borehole_id,
             "borehole": self.borehole.to_dict() if self.borehole else None,
+            "image_url": f"{url}?v={revision}" if revision else url,
+        }
+
+    def to_dict(self, revision=None):
+        return {
+            **self.archive_summary(revision),
+            "x": self.x,
+            "y": self.y,
+            "width": self.width,
+            "height": self.height,
             "intervals": [interval.to_dict() for interval in self.intervals],
-            "image_url": f"/api/analyses/{self.analysis_id}/segments/{self.id}/image",
         }
 
 

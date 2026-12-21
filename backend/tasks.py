@@ -62,6 +62,7 @@ def register_tasks(celery, flask_app):
 
         analysis.core_segments.clear()
         analysis.lithology_predictions = []
+        analysis.detection_revision = None
         analysis.tray_box = tray_box
         analysis.core_detection_method = method
         analysis.core_segments.extend(CoreSegment(analysis_id=analysis_id, **run) for run in core_runs)
@@ -92,8 +93,12 @@ def register_tasks(celery, flask_app):
         try:
             from vision.lithology import classify_core_image, intervals_for_depth, make_lithology_bands
 
+            existing = analysis.predictions_by_segment
             predictions = []
             for segment in analysis.core_segments:
+                if segment.id in existing:
+                    predictions.append(existing[segment.id])
+                    continue
                 crop_path = segment.crop_path
                 if not crop_path or not Path(crop_path).is_file():
                     crop_dir = Path(flask_app.config["UPLOAD_DIR"]) / f"{analysis_id}-classification-crops"

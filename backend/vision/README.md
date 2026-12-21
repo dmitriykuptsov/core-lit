@@ -7,16 +7,24 @@ default to `auto`. Recreate the worker after changing this setting.
 
 | Mode | How CoreLit extracts runs |
 | --- | --- |
-| `auto` | Try the five-row detector first. If the dividers do not fit, use YOLO and combine aligned masks that share a substantial area of rock. |
-| `rows` | Use the five-row detector alone, without a checkpoint. An uncertain layout returns no runs. |
+| `auto` | Use hybrid detection when the selected checkpoint exists. Without weights, try optical detection and request the model if the layout is unclear. |
+| `hybrid` | Require the selected checkpoint. Use YOLO proposals with the optical checks below. |
+| `rows` | Use optical detection alone. An uncertain layout returns no runs. |
 | `yolo` | Use the selected YOLO checkpoint alone. Keep each predicted mask separate. |
 
-For the five-row detector, frame the whole tray with all four dividers visible.
-The detector corrects small camera rotations on a thumbnail, then searches for
-evenly spaced strips using brightness and the yellow–blue channel in Lab colour
-space. It fits both edges of each strip and estimates local contrast along the
-tray. A row needs enough textured material to be counted. A recognised tray
-with no occupied rows returns no runs, even in automatic mode.
+Frame the whole tray with the dividers visible. CoreLit estimates the spacing
+and number of channels separately for each photo. It corrects small rotations,
+searches for repeated bright strips in Lab colour space and fits their edges
+across the tray. It needs at least two internal dividers to estimate spacing.
+Each channel is checked for texture and local contrast. YOLO support can
+recover shorter or paler runs, while sustained texture can recover missed
+rows. An empty channel can stay empty even if the model proposed a mask.
+
+For irregular trays or too few dividers, hybrid detection cleans the YOLO
+masks directly. It removes specks, rejects very thin, compact or sparse
+proposals, suppresses contained duplicates and joins aligned fragments with
+shared pixels. Adjacent runs split shared pixels at their midline. Separate
+fragments without shared pixels can remain separate in this fallback.
 
 Each occupied row produces one mask, including detached fragments. The mask
 maps back to the original photograph so the saved PNG keeps the source colours
@@ -26,6 +34,17 @@ textured tray floors can resemble rock and paper tags can leave gaps. Use
 `yolo` for trays with separate runs that must stay distinct within one row.
 Pixel length measures the visible span along the major axis, including gaps.
 It does not measure recovered rock volume or infer depth from the label.
+
+In the review screen, draw a missing box or select a box to move, resize,
+delete or set a measured length. Saving draws changed cores as rectangular
+crops from the source photo. Unchanged cores keep their masks and predictions.
+The editor asks for confirmation when edits affect logged intervals. Removing
+a core removes its intervals. Resizing keeps human-reviewed descriptions and
+clears stale predictions. Classify again to process new or changed crops.
+
+When comparing methods, count missed runs and extra runs against independently
+reviewed masks on held-out trays. Check endpoint errors separately on partially
+filled channels. A low overlap count alone cannot establish accuracy.
 
 Run the regression tests from `backend/` with
 `python -m unittest discover -s tests -v`. These tests use synthetic trays and

@@ -1,0 +1,69 @@
+<!doctype html>
+<!-- Run npm run dev in frontend and open /tests/lithology-localization.html. -->
+<meta charset="utf-8">
+<title>Lithology results</title>
+<output id="result">Checking translations…</output>
+<div id="review"></div>
+<div id="editor"></div>
+<script type="module">
+  import { createApp, nextTick, reactive } from 'vue'
+  import Review from '../src/components/CoreSegmentationReview.vue'
+  import Editor from '../src/components/LithologyIntervalEditor.vue'
+  import { locale } from '../src/i18n/index.js'
+  import { lithologyRu, lithologyUz, translateLithology } from '../src/i18n/ru.js'
+
+  const result = document.querySelector('#result')
+  const labels = ['28.Banded iron formation', '7.Mudstone', '2.Light sandstone']
+  const image_url = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>'
+  const job = reactive({ status: 'segmentation_complete', image_url, core_segments: [{ id: 1, image_url }] })
+  const description = `Классификатор изображений DCID-35 определил этот интервал как «${labels[0]}».`
+  const interval = reactive({
+    id: 2, lithology: labels[0], predicted_lithology: labels[0],
+    description, predicted_description: description,
+  })
+  const classes = reactive([])
+  const edits = []
+  createApp(Review, { job, apiUrl: '' }).mount('#review')
+  createApp(Editor, { interval, index: 0, lithologyClasses: classes, onUpdate: edit => edits.push(edit) }).mount('#editor')
+
+  function check(condition, message) {
+    if (!condition) throw new Error(message)
+  }
+
+  async function test() {
+    job.status = 'complete'
+    job.lithology_predictions = [{
+      core_segment_id: 1, predictions: labels.map(lithology => ({ lithology, confidence: 0.25 })),
+    }]
+    for (const [lang, dictionary] of [['ru', lithologyRu], ['uz', lithologyUz]]) {
+      locale.value = lang
+      await nextTick()
+      for (const name of Object.keys(lithologyRu)) {
+        check(translateLithology('01.' + name) === dictionary[name], lang + ' ' + name)
+      }
+      check(translateLithology('07 - MUDSTONE') === dictionary.Mudstone, 'Number separator')
+      check(translateLithology('37.Custom unit') === '37.Custom unit', 'Unknown class changed')
+      const main = dictionary['Banded iron formation']
+      const card = document.querySelector('.lithology-prediction').textContent
+      check(card.includes(main) && card.includes(dictionary.Mudstone) && card.includes(dictionary['Light sandstone']), 'Run results')
+      const selected = () => document.querySelector('.lithology-select').selectedOptions[0].text
+      check(selected().includes(main), 'Current prediction')
+      check(document.querySelector('.model-output b').textContent === main, 'Original model class')
+      check(document.querySelector('textarea').value.includes('«' + main + '»'), 'Generated description')
+      classes.push({ id: 1, name: 'Banded iron formation', category: 'Sedimentary' })
+      await nextTick()
+      check(selected() === main, 'Catalog selection')
+      classes.pop()
+    }
+    check(!edits.length && interval.lithology === labels[0], 'Language switch edited the interval')
+    interval.description = 'Field note'
+    await nextTick()
+    check(document.querySelector('textarea').value === 'Field note', 'Custom description changed')
+    result.textContent = 'Passed both languages.'
+  }
+
+  test().catch(error => {
+    result.textContent = error.message
+    throw error
+  })
+</script>

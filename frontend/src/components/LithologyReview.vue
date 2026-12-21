@@ -13,7 +13,7 @@ const props = defineProps({
   saveMessage: { type: String, default: '' },
 })
 const emit = defineEmits(['update-interval', 'add-interval', 'save', 'export'])
-const hasIntervals = computed(() => props.groups.some((group) => group.intervals.length > 0))
+const hasIntervals = computed(() => props.job.intervals?.length || props.groups.some(group => group.intervals.length))
 
 function plural(count, one, few, many, uzbekLabel) {
   if (locale.value === 'uz') return `ta ${uzbekLabel}`
@@ -47,7 +47,7 @@ function plural(count, one, few, many, uzbekLabel) {
     <div class="results-layout">
       <div class="core-image-panel">
         <div class="panel-label"><span>{{ group.label.toUpperCase() }}</span><span>{{ tr('Изображение выделенного керна', 'Ajratilgan kern tasviri') }}</span></div>
-        <img :src="group.imageUrl" :alt="`${group.label}, ${job.filename}`" />
+        <img loading="lazy" :src="group.imageUrl" :alt="`${group.label}, ${job.filename}`" />
         <div class="image-caption"><span class="image-dot"></span>{{ group.label }} · {{ job.filename }}</div>
       </div>
       <div class="interval-panel">

@@ -13,6 +13,7 @@ _MODEL_CACHE = {}
 YOLO_METHOD = "yolo11_instance_segmentation"
 ROW_METHOD = "tray_rows_colour"
 MERGED_METHOD = "yolo11_merged_runs"
+HYBRID_METHOD = "yolo11_tray_rows"
 
 
 def _pixel_scale():
@@ -85,6 +86,30 @@ def _yolo_masks(image, model_path):
     return tray, runs
 
 
+def _run_candidates(masks):
+    """Discard specks and implausible whole-run shapes before combining proposals."""
+    for mask in masks:
+        x, y, w, h = cv2.boundingRect(mask)
+        if not w or not h:
+            continue
+        region = np.s_[y:y + h, x:x + w]
+        local = mask[region]
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(local, connectivity=8)
+        if count > 2:
+            areas = stats[:, cv2.CC_STAT_AREA]
+            keep = areas >= max(3, areas[1:].max() * 0.002)
+            keep[0] = False
+            if not keep[1:].all():
+                mask = np.zeros_like(mask)
+                mask[region] = keep[labels]
+                x, y, w, h = cv2.boundingRect(mask)
+        length, thickness = max(w, h), min(w, h)
+        axis_size = mask.shape[1] if w >= h else mask.shape[0]
+        if (thickness >= 3 and length >= max(1.6 * thickness, 0.07 * axis_size)
+                and cv2.countNonZero(mask) >= 0.12 * w * h):
+            yield mask
+
+
 def _merge_overlaps(masks):
     """Join duplicate fragments with shared rock pixels, never bridge an empty gap."""
     groups = []
@@ -97,19 +122,69 @@ def _merge_overlaps(masks):
             top, bottom = max(y, yy), min(y + h, yy + hh)
             if left >= right or top >= bottom:
                 continue
+            overlap = np.count_nonzero(mask[top:bottom, left:right] & other[top:bottom, left:right])
+            if not overlap:
+                continue
+            # Suppress a contained duplicate even when its thickness differs.
+            if overlap >= 0.90 * min(area, other_area):
+                if area < other_area:
+                    mask, (x, y, w, h), area = groups[index]
+                groups.pop(index)
+                continue
             # Matching transverse spans keep adjacent rows separate.
             horizontal = w >= h and ww >= hh and bottom - top >= 0.65 * max(h, hh)
             vertical = h > w and hh > ww and right - left >= 0.65 * max(w, ww)
             if not (horizontal or vertical):
                 continue
-            overlap = np.count_nonzero(mask[top:bottom, left:right] & other[top:bottom, left:right])
-            if overlap >= 0.20 * min(area, other_area):
+            # Even a short shared seam can join two long fragments of one run.
+            seam = max(h, hh) if horizontal else max(w, ww)
+            if overlap >= min(0.20 * min(area, other_area), 0.05 * seam**2):
                 groups.pop(index)
                 mask = cv2.bitwise_or(mask, other)
                 x, y, w, h = cv2.boundingRect(mask)
                 area += other_area - overlap
         groups.append((mask, (x, y, w, h), area))
-    return [group[0] for group in groups]
+    for index, (mask, box, _) in enumerate(groups):
+        for other, other_box, _ in groups[:index]:
+            _split_collision(mask, box, other, other_box)
+    return [mask for mask, _, _ in groups if cv2.countNonZero(mask)]
+
+
+def _split_collision(mask, box, other, other_box):
+    """Assign remaining shared pixels to the closer run axis, in place."""
+    x, y, w, h = box
+    xx, yy, ww, hh = other_box
+    # Work in a horizontal coordinate system for both tray orientations.
+    if h > w:
+        mask, other = mask.T, other.T
+        x, y, w, h = y, x, h, w
+        xx, yy, ww, hh = yy, xx, hh, ww
+    left, right = max(x, xx), min(x + w, xx + ww)
+    top, bottom = max(y, yy), min(y + h, yy + hh)
+    if left >= right or top >= bottom:
+        return
+    a = mask[top:bottom, left:right]
+    b = other[top:bottom, left:right]
+    shared = (a & b).astype(bool)
+    if not shared.any():
+        return
+    rows = np.arange(top, bottom) + 0.5
+    distance = abs(rows - (y + h / 2))
+    if ww >= hh:
+        closer = distance < abs(rows - (yy + hh / 2))
+        # Trim the whole overlapping strip for adjacent parallel runs so
+        # stray tips cannot stretch the bounding boxes into each other.
+        if right - left > 0.7 * min(w, ww) and bottom - top < min(h, hh):
+            strip = np.arange(top, bottom)
+            mask[strip[~closer]] = 0
+            other[strip[closer]] = 0
+            return
+        closer = closer[:, None]
+    else:
+        cols = np.arange(left, right) + 0.5
+        closer = distance[:, None] < abs(cols - (xx + ww / 2))
+    a[shared & ~closer] = 0
+    b[shared & closer] = 0
 
 
 def _save_masks(image, output_dir, tray, masks):
@@ -168,25 +243,28 @@ def _save_masks(image, output_dir, tray, masks):
 def segment_image(image_path, output_dir, model_path=None, mode=None):
     """Return the normalized tray, ordered runs and the method that produced them."""
     mode = (mode or os.getenv("CORE_SEGMENTATION_MODE", "auto")).strip().lower()
-    if mode not in {"auto", "rows", "yolo"}:
-        raise ValueError("CORE_SEGMENTATION_MODE must be auto, rows or yolo.")
+    if mode not in {"auto", "hybrid", "rows", "yolo"}:
+        raise ValueError("CORE_SEGMENTATION_MODE must be auto, hybrid, rows or yolo.")
     image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError("Не удалось прочитать загруженное изображение.")
 
-    if mode != "yolo":
+    checkpoint = Path(model_path or os.getenv("CORE_SEGMENTATION_MODEL", "/models/core-runs.pt"))
+    if mode == "rows" or (mode == "auto" and not checkpoint.is_file()):
         layout = detect_tray_rows(image)
         if layout is not None or mode == "rows":
             tray, masks = layout if layout is not None else (None, [])
             return (*_save_masks(image, output_dir, tray, masks), ROW_METHOD)
 
-    tray, masks = _yolo_masks(image, model_path)
+    tray, masks = _yolo_masks(image, checkpoint)
     method = YOLO_METHOD
-    if mode == "auto" and len(masks) > 1:
-        merged = _merge_overlaps(masks)
-        if len(merged) < len(masks):
-            method = MERGED_METHOD
-            masks = merged
+    if mode != "yolo":
+        masks = list(_run_candidates(masks))
+        layout = detect_tray_rows(image, masks)
+        if layout is not None:
+            return (*_save_masks(image, output_dir, *layout), HYBRID_METHOD)
+        masks = _merge_overlaps(masks)
+        method = MERGED_METHOD
     boxes = [cv2.boundingRect(mask) for mask in masks]
     vertical = all(w < h for _, _, w, h in boxes)
 

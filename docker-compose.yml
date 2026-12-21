@@ -28,6 +28,7 @@ services:
       - CELERY_BROKER_URL=redis://redis:6379/0
       - UPLOAD_DIR=/data/uploads
       - CORE_SEGMENTATION_MODEL=${CORE_SEGMENTATION_MODEL:-/models/best.pt}
+      - CORE_MM_PER_PIXEL=${CORE_MM_PER_PIXEL:-}
       - LITHOLOGY_MODEL=/models/lithology-dcid35.pt
       - TRAINING_DATA_DIR=/data/training_data
       - TRAINING_ARCHIVE_MAX_BYTES=${TRAINING_ARCHIVE_MAX_BYTES:-8589934592}

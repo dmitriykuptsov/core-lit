@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- Run npm run dev in frontend and open /tests/segmentation-preview.html. -->
+<meta charset="utf-8">
+<title>Segmentation preview alignment</title>
+<output id="result">Checking alignment…</output>
+<div id="fixture"></div>
+<script type="module">
+  import { createApp, nextTick, reactive } from 'vue'
+  import Review from '../src/components/CoreSegmentationReview.vue'
+  import '../src/style.css'
+
+  const fixture = document.querySelector('#fixture')
+  const result = document.querySelector('#result')
+  const tray = { x: 0.025, y: 0.175, width: 0.95, height: 0.698 }
+  const run = { id: 1, x: 0.031, y: 0.324, width: 0.94, height: 0.099 }
+  const job = reactive({
+    filename: 'test.svg', status: 'segmentation_complete', tray_box: tray,
+    core_detection_method: 'tray_rows_colour', core_segments: [run],
+  })
+
+  function check(selector, expected) {
+    const rect = fixture.querySelector(selector).getBoundingClientRect()
+    for (const key of ['left', 'top', 'width', 'height']) {
+      if (Math.abs(rect[key] - expected[key]) > 0.5) {
+        throw new Error(`${selector} ${key} is ${rect[key]}, expected ${expected[key]} at ${fixture.style.width}`)
+      }
+    }
+  }
+
+  async function test() {
+    let mounted = false
+    for (const [w, h] of [[5000, 3000], [1200, 3100], [6000, 450]]) {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"/>`
+      const url = 'data:image/svg+xml,' + encodeURIComponent(svg) + '#'
+      job.image_url = job.segmentation_overlay_url = run.image_url = url
+      if (!mounted) {
+        createApp(Review, { job, apiUrl: '' }).mount(fixture)
+        mounted = true
+      }
+      await nextTick()
+      await fixture.querySelector('.source-image').decode()
+      for (const size of [1212, 320, 760]) {
+        fixture.style.width = size + 'px'
+        const canvas = fixture.querySelector('.analysis-canvas').getBoundingClientRect()
+        const scale = Math.min(canvas.width / w, 610 / h)
+        const width = w * scale, height = h * scale
+        const left = canvas.left + (canvas.width - width) / 2
+        const top = canvas.top + (canvas.height - height) / 2
+        check('.source-image', { left, top, width, height })
+        check('.mask-image', { left, top, width, height })
+        for (const [selector, box] of [['.tray-boundary', tray], ['.run-boundary', run]]) {
+          check(selector, {
+            left: left + box.x * width, top: top + box.y * height,
+            width: box.width * width, height: box.height * height,
+          })
+        }
+      }
+    }
+    result.textContent = 'Passed all 9 preview layouts.'
+  }
+
+  test().catch(error => {
+    result.textContent = error.message
+    throw error
+  })
+</script>

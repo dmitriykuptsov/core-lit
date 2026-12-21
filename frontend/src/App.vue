@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import AnalysisLibrary from './components/AnalysisLibrary.vue'
 import AppHeader from './components/AppHeader.vue'
 import CoreSegmentationReview from './components/CoreSegmentationReview.vue'
@@ -13,7 +13,12 @@ const view = ref('library')
 const analyses = ref([])
 const libraryFilters = ref({ project_id: '', borehole_id: '', depth_from: '', depth_to: '' })
 const libraryPage = ref(1)
-const libraryPageSize = 12
+const libraryPageSize = ref(12)
+const libraryView = ref('trays')
+const runPageSize = 12
+const runPage = ref(1)
+const runOffset = computed(() => (runPage.value - 1) * runPageSize)
+const selectedRun = ref(null)
 const libraryTotal = ref(0)
 const lithologyClasses = ref([])
 const projects = ref([])
@@ -33,6 +38,9 @@ const exportingExcel = ref(false)
 const saving = ref(false)
 const saveMessage = ref('')
 const job = ref(null)
+watch(() => job.value?.core_segments?.length, count => {
+  runPage.value = Math.min(runPage.value, Math.max(1, Math.ceil((count || 0) / runPageSize)))
+})
 const savedIntervals = ref({})
 let pollTimer
 let libraryRequestId = 0
@@ -43,6 +51,10 @@ const dirtyIntervals = computed(() => (job.value?.intervals || []).filter((inter
   return saved && ['depth_from', 'depth_to', 'lithology', 'description'].some((key) => interval[key] !== saved[key])
 }))
 const hasCoreLength = computed(() => Boolean(job.value?.core_segments?.some((run) => run.pixel_length != null)))
+const needsClassification = computed(() => job.value?.core_segments?.some(run =>
+  !job.value.lithology_predictions?.some(item => item.core_segment_id != null
+    ? item.core_segment_id === run.id : item.sort_order === run.sort_order)
+))
 const depthsComplete = computed(() => {
   const runs = job.value?.core_segments || []
   return runs.length > 0 && runs.every((run) => run.depth_from != null && run.depth_to != null)
@@ -51,15 +63,16 @@ const depthsComplete = computed(() => {
 const resultGroups = computed(() => {
   if (!job.value) return []
   const groups = (job.value.core_segments || [])
+    .slice(runOffset.value, runOffset.value + runPageSize)
     .map((segment, index) => ({
       id: `core-${segment.id}`,
       coreSegmentId: segment.id,
-      label: `${tr('Керн', 'Kern')} ${String(index + 1).padStart(2, '0')}`,
+      label: `${tr('Керн', 'Kern')} ${String(runOffset.value + index + 1).padStart(2, '0')}`,
       imageUrl: `${apiUrl}${segment.image_url}`,
       intervals: segment.intervals || [],
     }))
   const unassigned = (job.value.intervals || []).filter((interval) => interval.core_segment_id == null)
-  if (unassigned.length) {
+  if (unassigned.length && runPage.value === 1) {
     groups.push({
       id: 'unassigned',
       label: job.value.core_segments?.length ? tr('Интервалы без участка', 'Bo‘lakka biriktirilmagan intervallar') : tr('Ящик керна', 'Kern qutisi'),
@@ -122,7 +135,7 @@ async function loadLibrary({ filters = libraryFilters.value, page = libraryPage.
   loadingLibrary.value = true
   libraryError.value = ''
   try {
-    const params = new URLSearchParams({ page: String(page), per_page: String(libraryPageSize) })
+    const params = new URLSearchParams({ view: libraryView.value, page: String(page), per_page: String(libraryPageSize.value) })
     for (const [key, value] of Object.entries(filters)) {
       if (value !== '' && value != null) params.set(key, String(value))
     }
@@ -148,9 +161,24 @@ function searchLibrary(filters) {
   return loadLibrary({ filters, page: 1 })
 }
 
-function changeLibraryPage(page) {
+async function changeLibraryPage(page, mode = libraryView.value, size = libraryPageSize.value) {
   if (page < 1) return
-  return loadLibrary({ page })
+  libraryView.value = mode
+  libraryPageSize.value = size
+  await loadLibrary({ page })
+  await nextTick()
+  document.querySelector('.archive-heading')?.scrollIntoView({ block: 'start' })
+}
+
+function removedAnalysis(id) {
+  if (job.value?.id === id) job.value = null
+  return loadLibrary()
+}
+
+async function changeRunPage(page) {
+  runPage.value = page
+  await nextTick()
+  document.querySelector('.runs-section')?.scrollIntoView()
 }
 
 async function loadLithologyClasses() {
@@ -232,7 +260,7 @@ function deleteBorehole(id) {
   return catalogRequest(`/api/boreholes/${id}`, 'DELETE')
 }
 
-async function openAnalysis(id) {
+async function openAnalysis(id, segmentId = null) {
   clearInterval(pollTimer)
   error.value = ''
   try {
@@ -240,15 +268,23 @@ async function openAnalysis(id) {
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Не удалось открыть это изображение керна.')
     job.value = data
+    selectedRun.value = segmentId
+    const index = data.core_segments.findIndex(run => run.id === segmentId)
+    runPage.value = 1 + Math.floor(Math.max(0, index) / runPageSize)
     rememberIntervals(data.intervals)
     saveMessage.value = ''
     view.value = 'review'
+    await nextTick()
+    if (index >= 0) document.getElementById('run-' + segmentId)?.scrollIntoView({ block: 'center' })
+    else window.scrollTo(0, 0)
   } catch (err) {
     libraryError.value = err.message || 'Не удалось открыть это изображение керна.'
   }
 }
 
 async function startAnalysis(file) {
+  selectedRun.value = null
+  runPage.value = 1
   if (!file || uploading.value) return
   uploading.value = true
   uploadError.value = ''
@@ -279,7 +315,7 @@ async function loadJob() {
     if (!response.ok) throw new Error(data.error || 'Не удалось обновить статус анализа.')
     job.value = data
     rememberIntervalsWhenNew(data.intervals)
-    if (['awaiting_segmentation_model', 'awaiting_lithology_model', 'segmentation_complete', 'complete', 'failed'].includes(data.status)) {
+    if (['ready_for_detection', 'awaiting_segmentation_model', 'awaiting_lithology_model', 'segmentation_complete', 'complete', 'failed'].includes(data.status)) {
       clearInterval(pollTimer)
     }
     if (['segmentation_complete', 'complete'].includes(data.status)) await loadLibrary()
@@ -287,6 +323,14 @@ async function loadJob() {
     clearInterval(pollTimer)
     error.value = err.message || 'Не удалось обновить статус анализа.'
   }
+}
+
+function detectionsSaved(data) {
+  job.value = data
+  rememberIntervals(data.intervals)
+  error.value = ''
+  saveMessage.value = ''
+  loadLibrary()
 }
 
 async function requestClassification() {
@@ -496,14 +540,16 @@ onBeforeUnmount(() => clearInterval(pollTimer))
 <template>
   <main class="shell">
     <AppHeader :active-view="view" @navigate="navigate" @new-analysis="beginNewAnalysis" />
-    <AnalysisLibrary v-if="view === 'library'" :analyses="analyses" :projects="projects" :filters="libraryFilters" :page="libraryPage" :page-size="libraryPageSize" :total="libraryTotal" :loading="loadingLibrary" :error="libraryError" :api-url="apiUrl" @open="openAnalysis" @new-analysis="beginNewAnalysis" @search="searchLibrary" @page-change="changeLibraryPage" />
+    <AnalysisLibrary v-if="view === 'library'" :mode="libraryView" @removed="removedAnalysis"
+       :analyses="analyses" :projects="projects" :filters="libraryFilters" :page="libraryPage" :page-size="libraryPageSize" :total="libraryTotal" :loading="loadingLibrary" :error="libraryError" :api-url="apiUrl" @open="openAnalysis" @new-analysis="beginNewAnalysis" @search="searchLibrary" @page-change="changeLibraryPage" />
     <CoreUploadView v-else-if="view === 'new'" :uploading="uploading" :error="uploadError" @upload="startAnalysis" @upload-error="uploadError = $event" />
     <TrainingCenter v-else-if="view === 'training'" />
     <template v-else-if="view === 'review' && job">
-      <CoreSegmentationReview :job="job" :api-url="apiUrl" :segmenting="segmenting" :saving-segment-id="savingSegmentId" :saving-metadata-segment-id="savingMetadataSegmentId" :projects="projects" :catalog-saving="catalogSaving || loadingProjects" :catalog-error="catalogError" :error="error" @navigate="showLibrary" @retry-segmentation="retrySegmentation" @save-measurements="saveSegmentMeasurements" @save-core-metadata="saveCoreMetadata" @create-project="createProject" @rename-project="renameProject" @delete-project="deleteProject" @create-borehole="createBorehole" @rename-borehole="renameBorehole" @delete-borehole="deleteBorehole" />
+      <CoreSegmentationReview :job="job" :page="runPage" :page-size="runPageSize" :selected-run="selectedRun"
+        @page-change="changeRunPage" :review-busy="classifying || saving" :dirty-intervals="!!dirtyIntervals.length" @detections-saved="detectionsSaved" :api-url="apiUrl" :segmenting="segmenting" :saving-segment-id="savingSegmentId" :saving-metadata-segment-id="savingMetadataSegmentId" :projects="projects" :catalog-saving="catalogSaving || loadingProjects" :catalog-error="catalogError" :error="error" @navigate="showLibrary" @retry-segmentation="retrySegmentation" @save-measurements="saveSegmentMeasurements" @save-core-metadata="saveCoreMetadata" @create-project="createProject" @rename-project="renameProject" @delete-project="deleteProject" @create-borehole="createBorehole" @rename-borehole="renameBorehole" @delete-borehole="deleteBorehole" />
       <section v-if="job.core_segments?.length" class="classifier-launch">
         <div><span class="section-kicker">{{ tr('КЛАССИФИКАТОР ЛИТОЛОГИИ DCID', 'DCID LITOLOGIYA TASNIFLAGICHI') }}</span><p>{{ ['classification_queued', 'classifying_lithology'].includes(job.status) ? tr('Классифицируем текстуры керна…', 'Kern teksturalari tasniflanmoqda…') : job.status === 'complete' ? tr('Прогнозы готовы к проверке.', 'Bashoratlar tekshirishga tayyor.') : tr('Фрагменты изображения будут сопоставлены с глубиной после ввода её начального и конечного значений. Вы также можете создать интервалы вручную.', 'Boshlang‘ich va yakuniy chuqurlik kiritilgach, rasm bo‘laklari chuqurlik bilan bog‘lanadi. Intervallarni qo‘lda ham yaratishingiz mumkin.') }}</p></div>
-        <button v-if="['segmentation_complete', 'awaiting_lithology_model', 'failed'].includes(job.status) && !job.lithology_predictions?.length" class="primary-button" :disabled="classifying" @click="requestClassification">{{ classifying ? tr('Добавление в очередь…', 'Navbatga qo‘shilmoqda…') : tr('Классифицировать литологию', 'Litologiyani tasniflash') }}<span>↗</span></button>
+        <button v-if="['segmentation_complete', 'awaiting_lithology_model', 'failed'].includes(job.status) && needsClassification" class="primary-button" :disabled="classifying || !!dirtyIntervals.length" @click="requestClassification">{{ classifying ? tr('Добавление в очередь…', 'Navbatga qo‘shilmoqda…') : tr('Классифицировать литологию', 'Litologiyani tasniflash') }}<span>↗</span></button>
       </section>
       <LithologyReview v-if="resultGroups.length" :groups="resultGroups" :job="job" :lithology-classes="lithologyClasses" :dirty-count="dirtyIntervals.length" :saving="saving" :exporting="exportingExcel" :save-message="saveMessage" @update-interval="updateInterval" @add-interval="addManualInterval" @save="saveCorrections" @export="exportLithologyExcel" />
       <section class="workflow-summary" :aria-label="tr('Этапы анализа', 'Tahlil bosqichlari')">

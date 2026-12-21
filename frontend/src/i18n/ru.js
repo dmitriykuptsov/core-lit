@@ -151,15 +151,23 @@ export const categoryUz = {
 }
 
 function normalizeName(name) {
-  return String(name).toLocaleLowerCase('en').replace(/[\s_-]+/g, '')
+  // ImageFolder keeps the DCID directory number, e.g. "28.Banded iron formation".
+  return String(name).trim().toLowerCase()
+    .replace(/^\d+[.)_:\s-]+/, '')
+    .replace(/[\s_-]+/g, '')
+}
+
+const lithologyKeys = new Map(Object.keys(lithologyRu).map(key => [normalizeName(key), key]))
+
+export function lithologyKey(name) {
+  return lithologyKeys.get(normalizeName(name))
 }
 
 export function translateLithology(name) {
   if (!name) return ''
-  const value = String(name).trim()
-  const key = Object.keys(lithologyRu).find((candidate) => normalizeName(candidate) === normalizeName(value))
-  if (locale.value === 'uz') return (key && lithologyUz[key]) || value
-  return (key && lithologyRu[key]) || value
+  const key = lithologyKey(name)
+  const labels = locale.value === 'uz' ? lithologyUz : lithologyRu
+  return (key && labels[key]) || String(name).trim()
 }
 
 export function translateCategory(category) {

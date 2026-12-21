@@ -13,13 +13,16 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from sqlalchemy import Index, and_, func, inspect, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import contains_eager, joinedload, load_only, selectinload
 from werkzeug.utils import secure_filename
 from PIL import Image
 
 from lithology_catalog import LITHOLOGY_RU, LITHOLOGY_UZ, seed_common_lithologies
 from dataset_imports import DatasetArchiveError, import_dataset_archive, import_lock
+from detection_review import BUSY, ReviewError, save_detections
 from model_registry import deployment_path, publish_active_checkpoint, registry_lock, remove_artifact_files, resolve_managed_path, store_checkpoint
 from models import Analysis, Borehole, CoreSegment, LithologyClass, LithologyInterval, ModelArtifact, Project, TrainingJob, db
+from reset_results import remove_analysis_results
 from tasks import register_tasks
 from training_datasets import dataset_path, describe_datasets
 
@@ -587,24 +590,44 @@ def create_app():
             if depth_to is not None:
                 segment_filters.append(CoreSegment.depth_from <= depth_to)
 
-        query = Analysis.query
-        if segment_filters:
-            query = query.filter(Analysis.core_segments.any(and_(*segment_filters)))
-        pagination = query.order_by(Analysis.created_at.desc(), Analysis.id).paginate(
-            page=page, per_page=per_page, error_out=False,
-        )
+        # Keep the legacy response for callers without a view. The two archive
+        # views omit predictions and intervals until the user opens the tray.
+        view = request.args.get("view", "full")
+        tray_fields = (Analysis.id, Analysis.created_at, Analysis.original_filename, Analysis.status)
+        locations = (joinedload(CoreSegment.project), joinedload(CoreSegment.borehole))
+        order = (Analysis.created_at.desc(), Analysis.id)
+        if view == "cores":
+            query = CoreSegment.query.join(Analysis).filter(*segment_filters).options(
+                contains_eager(CoreSegment.analysis).load_only(*tray_fields), *locations
+            ).order_by(*order, CoreSegment.sort_order, CoreSegment.id)
+        elif view in ("trays", "full"):
+            query = Analysis.query.order_by(*order)
+            if segment_filters:
+                query = query.filter(Analysis.core_segments.any(and_(*segment_filters)))
+            if view == "trays":
+                query = query.options(load_only(*tray_fields), selectinload(Analysis.core_segments).options(*locations))
+        else:
+            return jsonify({"error": "Проверьте параметры поиска и номер страницы."}), 400
+        pagination = query.paginate(page=page, per_page=per_page, error_out=False)
         if pagination.pages and page > pagination.pages:
             page = pagination.pages
-            pagination = query.order_by(Analysis.created_at.desc(), Analysis.id).paginate(
-                page=page, per_page=per_page, error_out=False,
-            )
+            pagination = query.paginate(page=page, per_page=per_page, error_out=False)
         elif not pagination.pages:
             page = 1
         items = []
-        for record in pagination.items:
-            serialized = record.to_dict()
+        for item in pagination.items:
+            record = item.analysis if view == "cores" else item
+            segments = [item] if view == "cores" else record.core_segments
+            serialized = record.to_dict() if view == "full" else {
+                "id": record.id,
+                "filename": record.original_filename,
+                "created_at": record.created_at.isoformat(),
+                "status": record.status,
+                "image_url": f"/api/analyses/{record.id}/image",
+                "core_segments": [segment.archive_summary() for segment in segments],
+            }
             serialized["matched_core_segment_ids"] = [
-                segment.id for segment in record.core_segments
+                segment.id for segment in segments
                 if (project_id is None or segment.project_id == project_id)
                 and (borehole_id is None or segment.borehole_id == borehole_id)
                 and matches_depth(segment)
@@ -617,6 +640,22 @@ def create_app():
             "total": pagination.total,
             "pages": pagination.pages,
         })
+
+    @app.delete("/api/analyses/<analysis_id>", defaults={"delete_photo": True})
+    @app.delete("/api/analyses/<analysis_id>/results", defaults={"delete_photo": False})
+    def remove_analysis(analysis_id, delete_photo):
+        record = db.session.get(Analysis, analysis_id, with_for_update=True)
+        if not record:
+            return jsonify({"error": "Анализ не найден."}), 404
+        try:
+            remove_analysis_results(record, app.config["UPLOAD_DIR"], delete_photo=delete_photo)
+        except ReviewError as exc:
+            return jsonify({"error": str(exc)}), exc.status
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Could not remove results for %s", analysis_id)
+            return jsonify({"error": "Не удалось удалить результаты."}), 500
+        return jsonify({"id": analysis_id, "photo_deleted": delete_photo})
 
     @app.get("/api/analyses/<analysis_id>")
     def get_analysis(analysis_id):
@@ -734,16 +773,33 @@ def create_app():
         record = db.session.get(Analysis, analysis_id)
         if not record:
             return jsonify({"error": "Анализ не найден."}), 404
-        overlay_path = Path(app.config["UPLOAD_DIR"]) / f"{analysis_id}-cores" / "segmentation-overlay.png"
+        name = f"overlay-{record.detection_revision}.png" if record.detection_revision else "segmentation-overlay.png"
+        overlay_path = Path(app.config["UPLOAD_DIR"]) / f"{analysis_id}-cores" / name
         if not overlay_path.is_file():
             abort(404)
         return send_file(overlay_path, mimetype="image/png", download_name="segmentation-overlay.png")
 
-    @app.post("/api/analyses/<analysis_id>/segment")
-    def retry_core_segmentation(analysis_id):
-        record = db.session.get(Analysis, analysis_id)
+    @app.put("/api/analyses/<analysis_id>/detections")
+    def review_detections(analysis_id):
+        record = db.session.get(Analysis, analysis_id, with_for_update=True)
         if not record:
             return jsonify({"error": "Анализ не найден."}), 404
+        try:
+            save_detections(record, request.get_json(silent=True), app.config["UPLOAD_DIR"])
+        except ReviewError as exc:
+            return jsonify({"error": str(exc)}), exc.status
+        except OSError:
+            app.logger.exception("Saving detection crops failed for %s", analysis_id)
+            return jsonify({"error": "Не удалось сохранить разметку."}), 500
+        return jsonify(record.to_dict())
+
+    @app.post("/api/analyses/<analysis_id>/segment")
+    def retry_core_segmentation(analysis_id):
+        record = db.session.get(Analysis, analysis_id, with_for_update=True)
+        if not record:
+            return jsonify({"error": "Анализ не найден."}), 404
+        if record.status in BUSY:
+            return jsonify({"error": "Дождитесь завершения обработки снимка."}), 409
         if any(segment.intervals for segment in record.core_segments):
             return jsonify({"error": "Нельзя заменять участки керна после классификации интервалов литологии."}), 409
         record.status = "segment_queued"
@@ -956,12 +1012,15 @@ def create_app():
 
     @app.post("/api/analyses/<analysis_id>/classify")
     def classify_segments(analysis_id):
-        record = db.session.get(Analysis, analysis_id)
+        record = db.session.get(Analysis, analysis_id, with_for_update=True)
         if not record:
             return jsonify({"error": "Анализ не найден."}), 404
+        if record.status in BUSY:
+            return jsonify({"error": "Дождитесь завершения обработки снимка."}), 409
         if not record.core_segments:
             return jsonify({"error": "Перед классификацией литологии необходимо распознать участки керна."}), 409
-        if record.lithology_predictions:
+        classified = record.predictions_by_segment
+        if all(segment.id in classified for segment in record.core_segments):
             return jsonify({"error": "Эти участки керна уже классифицированы. Измените прогнозы на панели проверки."}), 409
         record.status = "classification_queued"
         db.session.commit()
