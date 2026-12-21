@@ -32,12 +32,12 @@ def register_tasks(celery, flask_app):
 
         crop_dir = Path(flask_app.config["UPLOAD_DIR"]) / f"{analysis_id}-cores"
         try:
-            from vision.core_runs import extract_core_runs
+            from vision.core_runs import YOLO_METHOD, segment_image
 
-            tray_box, core_runs = extract_core_runs(analysis.image_path, crop_dir)
+            tray_box, core_runs, method = segment_image(analysis.image_path, crop_dir)
         except FileNotFoundError as exc:
             analysis.tray_box = None
-            analysis.core_detection_method = "yolo11_instance_segmentation"
+            analysis.core_detection_method = YOLO_METHOD
             analysis.status = "awaiting_segmentation_model"
             analysis.error = str(exc)
             db.session.commit()
@@ -63,7 +63,7 @@ def register_tasks(celery, flask_app):
         analysis.core_segments.clear()
         analysis.lithology_predictions = []
         analysis.tray_box = tray_box
-        analysis.core_detection_method = "yolo11_instance_segmentation"
+        analysis.core_detection_method = method
         analysis.core_segments.extend(CoreSegment(analysis_id=analysis_id, **run) for run in core_runs)
         analysis.status = "segmentation_complete" if core_runs else "failed"
         analysis.error = None if core_runs else "Модель не обнаружила участки керна."

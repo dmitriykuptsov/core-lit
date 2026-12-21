@@ -40,6 +40,11 @@ const statusText = computed(() => ({
 }[props.job.status] || tr('Обработка', 'Qayta ishlanmoqda')))
 const isProcessing = computed(() => ['segment_queued', 'processing_image'].includes(props.job.status))
 const hasRuns = computed(() => coreRuns.value.length > 0)
+const maskMethod = computed(() => ({
+  tray_rows_colour: tr('Яркость и цвет · ряды керна', 'Yorqinlik va rang · kern qatorlari'),
+  yolo11_merged_runs: tr('YOLO · маски объединены', 'YOLO · niqoblar birlashtirildi'),
+  yolo11_instance_segmentation: 'YOLO',
+}[props.job.core_detection_method]))
 
 watch(coreRuns, (runs, previousRuns = []) => {
   // Saving one run refreshes the whole analysis. Keep edits on the other runs.
@@ -204,10 +209,10 @@ function saveMeasurements(run) {
         <div class="image-review-head"><div><span class="section-kicker">01 / {{ tr('ПРЕДПРОСМОТР МАСОК', 'MASKALARNI KO‘RISH') }}</span><h2>{{ tr('Распознанные области', 'Aniqlangan hududlar') }}</h2></div><div class="image-tools"><span class="legend-key"><i class="legend-tray"></i> {{ tr('Ящик', 'Quti') }}</span><span class="legend-key"><i class="legend-core"></i> {{ tr('Участок керна', 'Kern bo‘lagi') }}</span><button class="mask-toggle" :class="{ enabled: showMasks }" :aria-pressed="showMasks" @click="showMasks = !showMasks"><span class="toggle-dot"></span>{{ showMasks ? tr('Маски включены', 'Maskalar yoqilgan') : tr('Маски выключены', 'Maskalar o‘chirilgan') }}</button></div></div>
         <div class="analysis-canvas">
           <img class="source-image" :src="`${apiUrl}${job.image_url}`" :alt="`${tr('Изображение ящика керна', 'Kern qutisi rasmi')} ${job.filename}`" />
-          <img v-if="showMasks && job.core_detection_method === 'yolo11_instance_segmentation' && job.segmentation_overlay_url" class="mask-image" :src="`${apiUrl}${job.segmentation_overlay_url}`" :alt="tr('Наложение масок сегментации', 'Segmentatsiya maskalari qoplamasi')" />
+          <img v-if="showMasks && maskMethod && job.segmentation_overlay_url" class="mask-image" :src="`${apiUrl}${job.segmentation_overlay_url}?run=${coreRuns[0].id}`" :alt="tr('Наложение масок сегментации', 'Segmentatsiya maskalari qoplamasi')" />
           <span v-if="job.tray_box" class="tray-boundary" :style="{ left: `${job.tray_box.x * 100}%`, top: `${job.tray_box.y * 100}%`, width: `${job.tray_box.width * 100}%`, height: `${job.tray_box.height * 100}%` }"><b>{{ tr('ЯЩИК', 'QUTI') }}</b></span>
           <span v-for="(run, index) in coreRuns" :key="run.id" class="run-boundary" :style="{ left: `${run.x * 100}%`, top: `${run.y * 100}%`, width: `${run.width * 100}%`, height: `${run.height * 100}%` }"><b>{{ String(index + 1).padStart(2, '0') }}</b></span>
-          <div class="canvas-label"><i></i> {{ tr('РЕЗУЛЬТАТ МОДЕЛИ', 'MODEL NATIJASI') }}</div>
+          <div class="canvas-label"><i></i> {{ maskMethod || tr('РЕЗУЛЬТАТ', 'NATIJA') }}</div>
         </div>
         <div class="image-review-caption"><span><b>{{ job.filename }}</b> <i>·</i> {{ tr(`${coreRuns.length} масок участков`, `${coreRuns.length} ta bo‘lak maskasi`) }}</span><span>{{ tr('Зелёным контуром отмечены найденные объекты', 'Aniqlangan obyektlar yashil kontur bilan belgilangan') }}</span></div>
       </section>

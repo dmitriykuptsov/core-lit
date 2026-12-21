@@ -1,4 +1,48 @@
-# Core and tray segmentation model
+# Core and tray segmentation
+
+## Inference
+
+Set `CORE_SEGMENTATION_MODE` in the worker environment. Both Compose files
+default to `auto`. Recreate the worker after changing this setting.
+
+| Mode | How CoreLit extracts runs |
+| --- | --- |
+| `auto` | Try the five-row detector first. If the dividers do not fit, use YOLO and combine aligned masks that share a substantial area of rock. |
+| `rows` | Use the five-row detector alone, without a checkpoint. An uncertain layout returns no runs. |
+| `yolo` | Use the selected YOLO checkpoint alone. Keep each predicted mask separate. |
+
+For the five-row detector, frame the whole tray with all four dividers visible.
+The detector corrects small camera rotations on a thumbnail, then searches for
+evenly spaced strips using brightness and the yellow–blue channel in Lab colour
+space. It fits both edges of each strip and estimates local contrast along the
+tray. A row needs enough textured material to be counted. A recognised tray
+with no occupied rows returns no runs, even in automatic mode.
+
+Each occupied row produces one mask, including detached fragments. The mask
+maps back to the original photograph so the saved PNG keeps the source colours
+and resolution. Rows are ordered top to bottom, or left to right for vertical
+runs. Check the masks before classifying. Pale, smooth rock can be missed,
+textured tray floors can resemble rock and paper tags can leave gaps. Use
+`yolo` for trays with separate runs that must stay distinct within one row.
+Pixel length measures the visible span along the major axis, including gaps.
+It does not measure recovered rock volume or infer depth from the label.
+
+Run the regression tests from `backend/` with
+`python -m unittest discover -s tests -v`. These tests use synthetic trays and
+do not require weights. To compare methods on a field photo, use separate
+output directories so each set of crops and overlays is preserved.
+
+```python
+from vision.core_runs import segment_image
+
+for mode in ("auto", "yolo"):
+    tray, runs, method = segment_image(
+        "photo.jpg", f"results/{mode}", model_path="../model_weights/best.pt", mode=mode
+    )
+    print(method, len(runs), tray)
+```
+
+## YOLO annotations
 
 CoreLit uses one YOLO instance segmentation model with two classes, in this
 order: `tray`, `core_run`. A `core_run` annotation covers one continuous run in
