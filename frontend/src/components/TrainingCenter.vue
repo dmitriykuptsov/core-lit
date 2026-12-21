@@ -14,12 +14,13 @@ const loading = ref(false)
 const refreshing = ref(false)
 const scheduling = ref(false)
 const uploading = ref(false)
+const archiveName = ref('')
 const uploadProgress = ref(0)
 const uploadStage = ref('')
 const error = ref('')
 const notice = ref('')
 const loadErrors = reactive({ jobs: '', models: '', datasets: '' })
-const alertMessage = computed(() => error.value || loadErrors.jobs || loadErrors.datasets || loadErrors.models)
+const refreshWarning = computed(() => loadErrors.jobs || loadErrors.datasets || loadErrors.models)
 const submittedJobId = ref(null)
 const archiveInput = ref(null)
 const modelActionId = ref(null)
@@ -31,7 +32,7 @@ let revision = 0
 const supportedDatasets = computed(() => datasets.value.filter((item) => item.model_type === modelType.value))
 const selectedDataset = computed(() => supportedDatasets.value[0] || null)
 const activeJob = computed(() => jobs.value.find((item) => ['queued', 'running'].includes(item.status)) || null)
-const latestJob = computed(() => jobs.value[0] || null)
+const latestJob = computed(() => jobs.value.find(job => job.model_type === modelType.value) || null)
 const progressPercent = computed(() => Math.max(0, Math.min(100, Number(activeJob.value?.progress?.percent || 0))))
 const epochText = computed(() => {
   const progress = activeJob.value?.progress || {}
@@ -107,6 +108,7 @@ async function requestJson(path, fallback, options) {
 }
 
 async function refresh({ quiet = false, statusOnly = false } = {}) {
+  if (uploading.value) return
   if (statusOnly && (polling || refreshing.value || scheduling.value || modelActionId.value)) return
   if (statusOnly) polling = true
   else refreshing.value = true
@@ -126,7 +128,7 @@ async function refresh({ quiet = false, statusOnly = false } = {}) {
   }
   try {
     await Promise.all([
-      update('jobs', jobs, '/api/training/jobs?limit=20', tr('Не удалось обновить статус обучения. Повторим автоматически.', 'O‘qitish holatini yangilab bo‘lmadi. Avtomatik qayta urinib ko‘ramiz.')),
+      update('jobs', jobs, '/api/training/jobs?limit=20', tr('Статус обучения недоступен. Повторим проверку автоматически.', 'O‘qitish holatini olib bo‘lmadi. Avtomatik qayta tekshiramiz.')),
       update('models', models, '/api/models', tr('Не удалось загрузить библиотеку моделей.', 'Modellar kutubxonasini yuklab bo‘lmadi.')),
       !statusOnly && update('datasets', datasets, '/api/training/datasets', tr('Не удалось проверить обучающие данные.', 'O‘quv ma’lumotlarini tekshirib bo‘lmadi.')),
     ])
@@ -237,8 +239,19 @@ function chooseArchive() {
   archiveInput.value?.click()
 }
 
-function uploadErrorMessage(message) {
+function uploadErrorMessage(message, archiveName) {
   const value = String(message || '')
+  const unsupported = 'Unsupported file type in dataset ZIP: '
+  if (value.startsWith(unsupported)) {
+    const member = value.slice(unsupported.length)
+    const hint = modelType.value === 'core_segmentation'
+      ? tr('Выберите обучающий ZIP с core_data.yaml и папками images и labels.', 'core_data.yaml fayli hamda images va labels papkalari bor o‘quv ZIP arxivini tanlang.')
+      : tr('Выберите ZIP с изображениями в папках классов.', 'Rasmlari sinf papkalariga ajratilgan ZIP arxivini tanlang.')
+    return tr(
+      `Архив «${archiveName}» содержит неподдерживаемый файл «${member}». ${hint}`,
+      `«${archiveName}» arxividagi «${member}» fayli qo‘llab-quvvatlanmaydi. ${hint}`,
+    )
+  }
   if (value.includes('Дождитесь завершения обучения перед загрузкой')) return tr('Дождитесь завершения текущего обучения перед загрузкой ZIP.', 'ZIP yuklashdan oldin joriy o‘qitish tugashini kuting.')
   if (value.includes('ZIP превышает допустимый размер загрузки')) return tr('ZIP превышает допустимый размер загрузки.', 'ZIP ruxsat etilgan yuklash hajmidan katta.')
   if (value.includes('not a valid ZIP')) return tr('Файл не является корректным ZIP-архивом.', 'Fayl to‘g‘ri ZIP arxivi emas.')
@@ -261,8 +274,11 @@ function uploadErrorMessage(message) {
 
 function uploadArchive(file) {
   if (!file || uploading.value || activeJob.value) return
+  // Ignore any status requests that started before this transfer.
+  revision++
   error.value = ''
   notice.value = ''
+  archiveName.value = file.name
   uploading.value = true
   uploadProgress.value = 0
   uploadStage.value = 'uploading'
@@ -279,11 +295,19 @@ function uploadArchive(file) {
     uploadProgress.value = 100
     uploadStage.value = 'processing'
   })
-  xhr.addEventListener('load', async () => {
+  let receivedDatasets = false
+  xhr.addEventListener('load', () => {
     let data
     try { data = JSON.parse(xhr.responseText) } catch { data = null }
+    if ([502, 503, 504].includes(xhr.status)) {
+      error.value = tr(
+        `Сервер не подтвердил загрузку ZIP (HTTP ${xhr.status}). Проверьте количество изображений перед повторной загрузкой.`,
+        `Server ZIP yuklanganini tasdiqlamadi (HTTP ${xhr.status}). Qayta yuklashdan oldin rasmlar sonini tekshiring.`,
+      )
+      return
+    }
     if (xhr.status < 200 || xhr.status >= 300) {
-      error.value = uploadErrorMessage(data?.error || '')
+      error.value = uploadErrorMessage(data?.error || '', file.name)
       return
     }
     if (data?.image_count == null || data.class_count == null) {
@@ -295,7 +319,13 @@ function uploadArchive(file) {
       `Набор установлен и проверен: ${count} изображений, ${data.class_count} классов.`,
       `To‘plam o‘rnatildi va tekshirildi: ${count} ta rasm, ${data.class_count} ta sinf.`,
     )
-    await refresh({ quiet: true })
+    // The upload response already includes the installed dataset. A later
+    // failed status check must not leave the old image count on screen.
+    if (Array.isArray(data.items)) {
+      datasets.value = data.items
+      loadErrors.datasets = ''
+      receivedDatasets = true
+    }
   })
   xhr.addEventListener('error', () => {
     error.value = tr('Загрузка прервалась. Проверьте подключение и попробуйте ещё раз.', 'Yuklash uzildi. Ulanishni tekshirib, qayta urinib ko‘ring.')
@@ -304,6 +334,7 @@ function uploadArchive(file) {
     uploading.value = false
     uploadStage.value = ''
     if (archiveInput.value) archiveInput.value.value = ''
+    refresh({ quiet: true, statusOnly: receivedDatasets })
   })
   xhr.send(form)
 }
@@ -331,11 +362,12 @@ onBeforeUnmount(() => window.clearInterval(pollTimer))
       <button class="training-refresh" :disabled="refreshing || uploading" @click="refresh()"><span>↻</span>{{ refreshing ? tr('Проверка…', 'Tekshirilmoqda…') : tr('Обновить данные', 'Ma’lumotlarni yangilash') }}</button>
     </div>
 
-    <div v-if="alertMessage" class="training-alert error" role="alert">{{ alertMessage }}</div>
+    <div v-if="error" class="training-alert error" role="alert">{{ error }}</div>
     <div v-else-if="activeJob?.status === 'queued' && activeJob.id === submittedJobId" class="training-alert success" role="status">
       {{ tr('Обучение добавлено в очередь. Статус будет обновляться автоматически.', 'O‘qitish navbatga qo‘shildi. Holat avtomatik yangilanadi.') }}
     </div>
     <div v-else-if="notice" class="training-alert success" role="status">{{ notice }}</div>
+    <div v-if="!error && !uploading && refreshWarning" class="training-alert warning" role="status">{{ refreshWarning }}</div>
 
     <div class="training-layout">
       <section class="training-panel training-setup">
@@ -387,8 +419,25 @@ onBeforeUnmount(() => window.clearInterval(pollTimer))
       </section>
 
       <aside class="training-side">
-        <section class="training-panel live-training-panel">
-          <div class="training-panel-heading compact"><div><span class="section-kicker">{{ tr('СОСТОЯНИЕ', 'HOLATI') }}</span><h2>{{ tr('Текущий запуск', 'Joriy ishga tushirish') }}</h2></div><span class="training-live-indicator" :class="{ active: activeJob }"><i></i>{{ activeJob ? tr('LIVE', 'JONLI') : tr('ОЖИДАНИЕ', 'KUTISH') }}</span></div>
+        <section v-if="uploading" class="training-panel live-training-panel">
+          <div class="training-panel-heading compact">
+            <div><span class="section-kicker">{{ modelName(modelType) }}</span><h2>{{ tr('Загрузка набора', 'To‘plamni yuklash') }}</h2></div>
+            <span class="training-live-indicator active"><i></i>{{ uploadProgress }}%</span>
+          </div>
+          <div class="training-idle">
+            <b>{{ archiveName }}</b>
+            <p v-if="uploadStage === 'processing'">{{ tr('Архив передан. Ждём подтверждения установки от сервера.', 'Arxiv yuborildi. Server o‘rnatishni tasdiqlashini kutyapmiz.') }}</p>
+            <p v-else>{{ tr('Оставьте вкладку открытой. Количество изображений обновится после проверки архива.', 'Varaqni ochiq qoldiring. Arxiv tekshirilgach, rasmlar soni yangilanadi.') }}</p>
+          </div>
+        </section>
+        <section v-else class="training-panel live-training-panel">
+          <div class="training-panel-heading compact">
+            <div>
+              <span class="section-kicker">{{ tr('СОСТОЯНИЕ', 'HOLATI') }}</span>
+              <h2>{{ !activeJob && latestJob ? tr('Последний запуск', 'Oxirgi ishga tushirish') : tr('Текущий запуск', 'Joriy ishga tushirish') }}</h2>
+            </div>
+            <span class="training-live-indicator" :class="{ active: activeJob }"><i></i>{{ activeJob ? tr('LIVE', 'JONLI') : tr('ОЖИДАНИЕ', 'KUTISH') }}</span>
+          </div>
           <div v-if="activeJob" class="live-job">
             <div class="live-job-title"><span class="live-model-icon">{{ activeJob.model_type === 'lithology' ? '◈' : '◫' }}</span><div><b>{{ modelName(activeJob.model_type) }}</b><small>{{ activeJob.id.slice(0, 8) }} · {{ messageForStatus(activeJob.status) }}</small></div></div>
             <div class="training-progress-meta"><span>{{ stageName(activeJob.progress?.stage) }}</span><b>{{ progressPercent.toFixed(0) }}%</b></div>
@@ -399,7 +448,7 @@ onBeforeUnmount(() => window.clearInterval(pollTimer))
             <details v-if="activeJob.log_tail" class="training-log"><summary>{{ tr('Журнал запуска', 'Ishga tushirish jurnali') }}</summary><pre>{{ activeJob.log_tail }}</pre></details>
           </div>
           <div v-else class="training-idle"><span class="idle-orbit" :class="{ success: latestJob?.status === 'succeeded', failed: latestJob?.status === 'failed' }">{{ latestJob?.status === 'succeeded' ? '✓' : latestJob?.status === 'failed' ? '!' : '◌' }}</span><b>{{ latestJob?.status === 'succeeded' ? tr('Модель успешно обновлена', 'Model muvaffaqiyatli yangilandi') : latestJob?.status === 'failed' ? tr('Обучение завершилось с ошибкой', 'O‘qitish xato bilan tugadi') : tr('Очередь свободна', 'Navbat bo‘sh') }}</b><p v-if="latestJob?.status === 'succeeded'">{{ tr('Активный checkpoint:', 'Faol checkpoint:') }} {{ latestJob.checkpoint || '—' }}<template v-if="latestJob.progress?.validation_accuracy != null"> · {{ tr('точность', 'aniqlik') }} {{ (latestJob.progress.validation_accuracy * 100).toFixed(1) }}%</template></p><p v-else-if="latestJob?.status === 'failed'">{{ localizeMessage(latestJob.error) }}</p><p v-else>{{ tr('Выберите готовый набор данных слева, чтобы создать запуск.', 'Ishga tushirish uchun chap tomondan tayyor ma’lumotlar to‘plamini tanlang.') }}</p></div>
-          <div class="training-pipeline-line"><span :class="{ active: activeJob?.status === 'queued' || activeJob?.status === 'running' }">01</span><i></i><span :class="{ active: activeJob?.status === 'running' }">02</span><i></i><span :class="{ active: latestJob?.status === 'succeeded' }">03</span><small>{{ tr('ОЧЕРЕДЬ', 'NAVBAT') }}</small><small>{{ tr('ОБУЧЕНИЕ', 'O‘QITISH') }}</small><small>{{ tr('МОДЕЛЬ', 'MODEL') }}</small></div>
+          <div class="training-pipeline-line"><span :class="{ active: activeJob?.status === 'queued' || activeJob?.status === 'running' }">01</span><i></i><span :class="{ active: activeJob?.status === 'running' }">02</span><i></i><span :class="{ active: !activeJob && latestJob?.status === 'succeeded' }">03</span><small>{{ tr('ОЧЕРЕДЬ', 'NAVBAT') }}</small><small>{{ tr('ОБУЧЕНИЕ', 'O‘QITISH') }}</small><small>{{ tr('МОДЕЛЬ', 'MODEL') }}</small></div>
         </section>
 
         <section class="training-panel training-history">
