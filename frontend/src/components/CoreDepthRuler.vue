@@ -2,14 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { tr } from '../i18n/index.js'
 import { translateLithology } from '../i18n/ru.js'
-import { formatDepth } from '../intervals.js'
+import { coreRegions, hasDepths, positionLabel, regionLabel, rulerTicks } from '../intervals.js'
 
 const props = defineProps({
   group: { type: Object, required: true },
   alt: { type: String, required: true },
   selected: [Number, String],
 })
-const emit = defineEmits(['select'])
+const emit = defineEmits(['inspect'])
 const space = ref(null)
 const available = ref({ width: 0, height: 0 })
 const natural = ref(null)
@@ -41,12 +41,10 @@ const crop = computed(() => {
   return { width: natural.value.width * scale, height: natural.value.height * scale }
 })
 const axisLength = computed(() => vertical.value ? crop.value.height : crop.value.width)
-const measured = computed(() => Number.isFinite(props.group.depthFrom) && Number.isFinite(props.group.depthTo)
-  && props.group.depthTo > props.group.depthFrom)
+const measured = computed(() => hasDepths(props.group))
 const unit = computed(() => measured.value ? tr('м', 'm') : '%')
 function label(position) {
-  if (!measured.value) return String(Math.round(position * 100))
-  return formatDepth(props.group.depthFrom + position * (props.group.depthTo - props.group.depthFrom))
+  return positionLabel(props.group, position)
 }
 function positionStyle(position, size) {
   const start = position * 100 + '%'
@@ -54,43 +52,28 @@ function positionStyle(position, size) {
   return vertical.value ? { top: start, height: length } : { left: start, width: length }
 }
 
-const ticks = computed(() => {
-  const spacing = vertical.value ? 34 : Math.max(label(0).length, label(1).length, 7) * 7 + 16
-  const span = measured.value ? props.group.depthTo - props.group.depthFrom : 100
-  const target = Math.max(0.0001, span / Math.max(1, Math.floor(axisLength.value / spacing)))
-  const magnitude = 10 ** Math.floor(Math.log10(target))
-  const step = [1, 2, 5, 10].find(n => n * magnitude >= target) * magnitude
-  const marks = [{ position: 0, text: label(0) }]
-  for (let i = 1; i * step / 5 < span - step * 1e-8; i++) {
-    const position = i * step / 5 / span
-    const major = i % 5 === 0 && (1 - position) * axisLength.value >= spacing - 1
-    marks.push({ position, text: major ? label(position) : '' })
-  }
-  marks.push({ position: 1, text: label(1) })
-  return marks
-})
+const ticks = computed(() => rulerTicks(props.group, axisLength.value, vertical.value))
 
-const bands = computed(() => {
-  const { depthFrom, depthTo, intervals, prediction } = props.group
-  if (!measured.value && (intervals.length || props.group.removed?.length || prediction?.intervals_removed)) return []
-  const rows = measured.value ? intervals : prediction?.bands || []
-  return rows.flatMap((row, index) => {
-    if (measured.value && (!Number.isFinite(row.depth_from) || !Number.isFinite(row.depth_to))) return []
-    const start = measured.value ? (row.depth_from - depthFrom) / (depthTo - depthFrom) : row.position_from
-    const end = measured.value ? (row.depth_to - depthFrom) / (depthTo - depthFrom) : row.position_to
-    if (!(start >= 0 && end > start && end <= 1)) return []
-    const number = String(index + 1).padStart(2, '0')
-    const range = `${number} · ${label(start)} – ${label(end)} ${unit.value}`
-    const pixels = (end - start) * axisLength.value
-    return [{
-      id: row.id, number, start, size: end - start,
-      caption: !vertical.value && pixels > range.length * 6.5 + 12 ? range : pixels >= 22 ? number : '',
-      text: `${range} · ${translateLithology(row.lithology)}`,
-    }]
-  })
-})
+const regions = computed(() => coreRegions(props.group))
+const bands = computed(() => regions.value.filter(region => region.row).map(region => {
+  const { row, index, start, end } = region
+  const number = String(index + 1).padStart(2, '0')
+  const range = `${number} · ${regionLabel(props.group, region, tr('м', 'm'))}`
+  const pixels = (end - start) * axisLength.value
+  return {
+    region, id: row.id, number, start, size: end - start,
+    caption: !vertical.value && pixels > range.length * 6.5 + 12 ? range : pixels >= 22 ? number : '',
+    text: `${range} · ${translateLithology(row.lithology)}`,
+  }
+}))
 const current = computed(() => bands.value.find(b => b.number === hovered.value) ||
   bands.value.find(b => b.id != null && b.id === props.selected))
+
+function inspectGap(event) {
+  track(event)
+  const region = regions.value.find(item => item.start <= cursor.value && item.end >= cursor.value)
+  if (region) emit('inspect', region)
+}
 
 function track(event) {
   const rect = event.currentTarget.getBoundingClientRect()
@@ -108,7 +91,7 @@ function track(event) {
     <div class="ruler-stage">
       <div ref="space" class="ruler-space">
         <div class="core-crop" :style="{ width: crop.width + 'px', height: crop.height + 'px' }"
-          @pointermove="track" @pointerleave="cursor = null">
+          @pointermove="track" @pointerleave="cursor = null" @click="inspectGap">
           <img :key="group.imageUrl" loading="lazy" :src="group.imageUrl" :alt="alt" @load="measureImage" />
           <template v-if="natural">
             <div class="depth-scale" aria-hidden="true">
@@ -116,15 +99,14 @@ function track(event) {
                 <span v-if="tick.text">{{ tick.text }}</span>
               </span>
             </div>
-            <component v-for="band in bands" :key="band.number" :is="band.id != null ? 'button' : 'span'"
-              :type="band.id != null ? 'button' : undefined" class="interval-band"
+            <button v-for="band in bands" :key="band.number" type="button" class="interval-band"
               :class="{ active: current === band }" :style="positionStyle(band.start, band.size)"
               :aria-label="band.text" :title="band.text"
               @pointerenter="hovered = band.number" @pointerleave="hovered = null"
               @focus="hovered = band.number" @blur="hovered = null"
-              @click="band.id != null && emit('select', band.id)">
+              @click.stop="emit('inspect', band.region)">
               <span>{{ band.caption }}</span>
-            </component>
+            </button>
             <i v-if="cursor != null" class="ruler-cursor" :style="positionStyle(cursor)"></i>
           </template>
         </div>

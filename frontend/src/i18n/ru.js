@@ -174,3 +174,19 @@ export function translateCategory(category) {
   if (locale.value === 'uz') return categoryUz[category] || category || 'Boshqa'
   return categoryRu[category] || category || 'Другое'
 }
+
+export function displayDescription(value, lithology) {
+  if (!value) return ''
+  const text = String(value)
+  // Translate only the generated sentences. Keep any notes appended by the reviewer.
+  const generated = text.match(/^Классификатор изображений DCID-35 определил этот интервал как «([^»]+)»\.( Проверьте визуальные признаки и при необходимости отредактируйте описание\.)?/)
+    || text.match(/^DCID-35 image classifier labeled this interval (.+?)\.(?=\s|$)( Confirm the visual characteristics and edit as needed\.)?/)
+  if (!generated) return text
+  const name = translateLithology(lithology || generated[1])
+  const hasHint = generated[2]
+  const notes = text.slice(generated[0].length)
+  if (locale.value === 'uz') {
+    return `DCID-35 tasvir tasniflagichi ushbu intervalni «${name}» deb aniqladi.${hasHint ? ' Vizual belgilarni tekshiring va zarur bo‘lsa tavsifni tahrirlang.' : ''}${notes}`
+  }
+  return `Классификатор изображений DCID-35 определил этот интервал как «${name}».${hasHint ? ' Проверьте визуальные признаки и при необходимости отредактируйте описание.' : ''}${notes}`
+}

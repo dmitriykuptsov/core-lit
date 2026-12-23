@@ -1,11 +1,14 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
+import JoinedCoreLog from './JoinedCoreLog.vue'
+import CoreRegionDialog from './CoreRegionDialog.vue'
 import CoreDepthRuler from './CoreDepthRuler.vue'
 import { firstGap, formatDepth } from '../intervals.js'
 import LithologyIntervalEditor from './LithologyIntervalEditor.vue'
 import { localizeMessage, locale, tr } from '../i18n/index.js'
 
 const props = defineProps({
+  cores: Array,
   groups: { type: Array, default: () => [] },
   job: { type: Object, required: true },
   lithologyClasses: { type: Array, default: () => [] },
@@ -16,10 +19,28 @@ const props = defineProps({
   exporting: Boolean,
   saveMessage: { type: String, default: '' },
 })
-const emit = defineEmits(['update-interval', 'add-interval', 'remove-interval', 'save', 'export'])
+const emit = defineEmits(['show-core', 'update-interval', 'add-interval', 'remove-interval', 'save', 'export'])
 const hasIntervals = computed(() => props.job.intervals?.length || props.groups.some(group => group.intervals.length))
 
+const coresInOrder = computed(() => props.cores ?? props.groups.filter(group => group.coreSegmentId != null))
 const selected = ref(null)
+const inspection = ref(null)
+
+function inspect(group, region) {
+  selected.value = region.row?.id ?? null
+  inspection.value = { group, region }
+}
+
+async function editSelected() {
+  const { group, region } = inspection.value
+  inspection.value = null
+  const index = coresInOrder.value.findIndex(core => core.id === group.id)
+  if (index < 0) return
+  emit('show-core', index)
+  await nextTick()
+  selectInterval(region.row.id)
+}
+
 const split = ref(null)
 const saveGroupId = ref(null)
 const splitRow = computed(() => props.groups.find(group => group.id === split.value?.groupId)
@@ -77,6 +98,8 @@ function plural(count, one, few, many, uzbekLabel) {
 </script>
 
 <template>
+  <JoinedCoreLog v-if="coresInOrder.length" :cores="coresInOrder" @inspect="inspect" />
+  <CoreRegionDialog v-if="inspection" v-bind="inspection" @close="inspection = null" @edit="editSelected" />
   <section v-if="hasIntervals" class="lithology-export-toolbar" :aria-label="tr('Экспорт литологии', 'Litologiyani eksport qilish')">
     <div>
       <span class="section-kicker">{{ tr('ТАБЛИЦА ДЛЯ ОТЧЁТА', 'HISOBOT UCHUN JADVAL') }}</span>
@@ -102,7 +125,7 @@ function plural(count, one, few, many, uzbekLabel) {
     <div class="results-layout">
       <div class="core-image-panel">
         <div class="panel-label"><span>{{ group.label.toUpperCase() }}</span><span>{{ tr('Изображение выделенного керна', 'Ajratilgan kern tasviri') }}</span></div>
-        <CoreDepthRuler v-if="group.coreSegmentId != null" :group="group" :alt="`${group.label}, ${job.filename}`" :selected="selected" @select="selectInterval" />
+        <CoreDepthRuler v-if="group.coreSegmentId != null" :group="group" :alt="`${group.label}, ${job.filename}`" :selected="selected" @inspect="inspect(group, $event)" />
         <img v-else loading="lazy" :src="group.imageUrl" :alt="`${group.label}, ${job.filename}`" />
         <div class="image-caption"><span class="image-dot"></span>{{ group.label }} · {{ job.filename }}</div>
       </div>

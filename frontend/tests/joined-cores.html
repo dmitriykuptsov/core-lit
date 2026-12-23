@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- Run npm run dev in frontend and open /tests/joined-cores.html. -->
+<meta charset="utf-8">
+<title>Joined cores in detection order</title>
+<output id="result">Checking joined cores…</output>
+<div id="fixture"></div>
+<script type="module">
+  import { createApp, nextTick, reactive } from 'vue'
+  import Review from '../src/components/LithologyReview.vue'
+  import { locale } from '../src/i18n/index.js'
+  import '../src/style.css'
+
+  const result = document.querySelector('#result')
+  const find = selector => document.querySelector(selector)
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+  function check(ok, message) {
+    if (!ok) throw new Error(message)
+  }
+  function crop(width, height) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+      <rect width="100%" height="100%" fill="#5e554f"/>
+      <rect width="${width > height ? '25%' : '100%'}" height="${height > width ? '25%' : '100%'}" fill="#b69173"/>
+    </svg>`
+    return 'data:image/svg+xml,' + encodeURIComponent(svg)
+  }
+  // IDs and depths are deliberately out of sequence. Only the first editor is on this page.
+  const cores = reactive([
+    { id: 'first', coreSegmentId: 90, label: 'A', depthFrom: 40, depthTo: 44, imageUrl: crop(400, 100),
+      intervals: [{ id: 8, depth_from: 40, depth_to: 41, lithology: 'Granite', description: 'Logged notes' }] },
+    { id: 'next', coreSegmentId: 7, label: 'B', depthFrom: 5, depthTo: 6, imageUrl: crop(100, 500),
+      intervals: [{ id: 2, depth_from: 5, depth_to: 6, lithology: 'Basalt', description: 'Second core' }] },
+    { id: 'last', coreSegmentId: 43, label: 'C', imageUrl: crop(500, 100), intervals: [],
+      prediction: { axis: 'horizontal', bands: [
+        { position_from: 0, position_to: 0.25, lithology: 'Granite', confidence: 0.85 },
+        { position_from: 0.25, position_to: 1, lithology: 'Basalt', confidence: 0.6 },
+      ] } },
+  ])
+  let target = null
+  createApp(Review, { job: { filename: 'test.svg' }, cores, groups: [cores[0]], onShowCore: index => { target = index } }).mount('#fixture')
+
+  async function inspect(button, text) {
+    button.click()
+    await nextTick()
+    const dialog = find('.core-region-dialog[open]')
+    check(dialog?.textContent.includes(text), 'Expected popup with ' + text)
+    return dialog
+  }
+  async function close(dialog) {
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }))
+    dialog.querySelector('.dismiss').click()
+    await closed
+  }
+  async function test() {
+    locale.value = 'ru'
+    const runs = [...document.querySelectorAll('.log-run')]
+    check(runs.map(run => run.dataset.core).join() === '90,7,43', 'Detection order changed')
+    const images = runs.map(run => run.querySelector('img'))
+    await Promise.all(images.map(image => image.decode()))
+    await frame()
+    await frame()
+    const [first, second] = images.map(image => image.getBoundingClientRect())
+    check(Math.abs(first.bottom - second.top) < 1 && first.width === second.width, 'Crops do not meet')
+    const transform = new DOMMatrix(getComputedStyle(images[0]).transform)
+    check(transform.b === 1 && getComputedStyle(images[1]).transform === 'none', 'Wrong axis direction')
+    const band = runs[0].querySelector('button')
+    check(Math.abs(band.offsetHeight - first.height / 4) < 1, 'Region after rotation')
+    await close(await inspect(band, 'Logged notes'))
+    cores[0].intervals[0].description = 'Классификатор изображений DCID-35 определил этот интервал как «Гранит».\nNew notes'
+    await nextTick()
+    await close(await inspect(band, 'New notes'))
+    await close(await inspect(runs[0].querySelector('.gap'), 'Без классификации'))
+    const other = await inspect(runs[1].querySelector('button'), 'Second core')
+    other.querySelector('.primary-button').click()
+    await nextTick()
+    check(target === 1, 'Incorrect target for editor page change')
+    locale.value = 'uz'
+    await nextTick()
+    const model = await inspect(runs[2].querySelector('button'), '85.0%')
+    check(model.textContent.includes('0 – 25 %') && model.textContent.includes('Granit'), 'Normalized prediction')
+    await close(model)
+    result.textContent = 'Passed detection order, rotation, joins, edits and prediction popups.'
+  }
+  test().catch(error => { result.textContent = error.message; throw error })
+</script>

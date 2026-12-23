@@ -75,12 +75,12 @@ const resultGroups = computed(() => {
     if (interval._removed) group.removed.push(interval)
     else group.intervals.push(interval)
   }
+  // The API returns the full tray in detection order, independent of logged depths.
   const groups = (job.value.core_segments || [])
-    .slice(runOffset.value, runOffset.value + runPageSize)
     .map((segment, index) => ({
       id: `core-${segment.id}`,
       coreSegmentId: segment.id,
-      label: `${tr('Керн', 'Kern')} ${String(runOffset.value + index + 1).padStart(2, '0')}`,
+      label: `${tr('Керн', 'Kern')} ${String(index + 1).padStart(2, '0')}`,
       imageUrl: `${apiUrl}${segment.image_url}`,
       depthFrom: segment.depth_from,
       depthTo: segment.depth_to,
@@ -88,7 +88,7 @@ const resultGroups = computed(() => {
         ? item.core_segment_id === segment.id : item.sort_order === segment.sort_order),
       ...(byCore.get(segment.id) || { intervals: [], removed: [] }),
     }))
-  if (byCore.has(null) && runPage.value === 1) {
+  if (byCore.has(null)) {
     groups.push({
       id: 'unassigned',
       label: job.value.core_segments?.length ? tr('Интервалы без участка', 'Bo‘lakka biriktirilmagan intervallar') : tr('Ящик керна', 'Kern qutisi'),
@@ -96,6 +96,14 @@ const resultGroups = computed(() => {
       ...byCore.get(null),
     })
   }
+  return groups
+})
+
+const detectedCores = computed(() => resultGroups.value.filter(group => group.coreSegmentId != null))
+const visibleGroups = computed(() => {
+  const groups = detectedCores.value.slice(runOffset.value, runOffset.value + runPageSize)
+  const unassigned = resultGroups.value.find(group => group.coreSegmentId == null)
+  if (runPage.value === 1 && unassigned) groups.push(unassigned)
   return groups
 })
 
@@ -549,7 +557,8 @@ onBeforeUnmount(() => clearInterval(pollTimer))
         <div><span class="section-kicker">{{ tr('КЛАССИФИКАТОР ЛИТОЛОГИИ DCID', 'DCID LITOLOGIYA TASNIFLAGICHI') }}</span><p>{{ ['classification_queued', 'classifying_lithology'].includes(job.status) ? tr('Классифицируем текстуры керна…', 'Kern teksturalari tasniflanmoqda…') : job.status === 'complete' ? tr('Прогнозы готовы к проверке.', 'Bashoratlar tekshirishga tayyor.') : tr('Фрагменты изображения будут сопоставлены с глубиной после ввода её начального и конечного значений. Вы также можете создать интервалы вручную.', 'Boshlang‘ich va yakuniy chuqurlik kiritilgach, rasm bo‘laklari chuqurlik bilan bog‘lanadi. Intervallarni qo‘lda ham yaratishingiz mumkin.') }}</p></div>
         <button v-if="['segmentation_complete', 'awaiting_lithology_model', 'failed'].includes(job.status) && needsClassification" class="primary-button" :disabled="classifying || !!dirtyIntervals.length" @click="requestClassification">{{ classifying ? tr('Добавление в очередь…', 'Navbatga qo‘shilmoqda…') : tr('Классифицировать литологию', 'Litologiyani tasniflash') }}<span>↗</span></button>
       </section>
-      <LithologyReview v-if="resultGroups.length" :groups="resultGroups" :job="job" :lithology-classes="lithologyClasses"
+      <LithologyReview v-if="resultGroups.length" :groups="visibleGroups" :cores="detectedCores" :job="job"
+        :lithology-classes="lithologyClasses" @show-core="runPage = 1 + Math.floor($event / runPageSize)"
         :dirty-count="dirtyIntervals.length" :saving="saving" :busy="intervalBusy" :exporting="exportingExcel"
         :save-message="saveMessage" :error="intervalError" @update-interval="updateInterval"
         @add-interval="addManualInterval" @remove-interval="removeInterval" @save="saveCorrections" @export="exportLithologyExcel" />

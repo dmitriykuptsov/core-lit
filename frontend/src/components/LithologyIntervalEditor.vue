@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { formatDepth } from '../intervals.js'
 import { locale, tr } from '../i18n/index.js'
-import { lithologyKey, translateCategory, translateLithology } from '../i18n/ru.js'
+import { displayDescription, lithologyKey, translateCategory, translateLithology } from '../i18n/ru.js'
 
 const props = defineProps({
   interval: { type: Object, required: true },
@@ -50,19 +50,6 @@ function selectLithology(event) {
     emit('update', { id: props.interval.id, field: 'lithology', value })
   }
 }
-
-function displayDescription(value, lithology) {
-  if (!value) return ''
-  const text = String(value)
-  const isModelDescription = text.startsWith('DCID-35 image classifier labeled this interval ') || text.startsWith('Классификатор изображений DCID-35 определил этот интервал как ')
-  if (!isModelDescription) return value
-  const name = translateLithology(lithology || text.split(/[«»]/)[1] || '')
-  const hasHint = text.includes('Confirm the visual characteristics') || text.includes('Проверьте визуальные признаки')
-  if (locale.value === 'uz') {
-    return `DCID-35 tasvir tasniflagichi ushbu intervalni «${name}» deb aniqladi.${hasHint ? ' Vizual belgilarni tekshiring va zarur bo‘lsa tavsifni tahrirlang.' : ''}`
-  }
-  return `Классификатор изображений DCID-35 определил этот интервал как «${name}».${hasHint ? ' Проверьте визуальные признаки и при необходимости отредактируйте описание.' : ''}`
-}
 </script>
 
 <template>
@@ -92,7 +79,7 @@ function displayDescription(value, lithology) {
       </select>
       <input v-if="customMode" class="lithology-custom-input" type="text" maxlength="120" :value="interval.lithology" :placeholder="tr('Введите класс литологии', 'Litologiya sinfini kiriting')" @input="update('lithology', $event)" />
     </label>
-    <label class="field-label">{{ tr('ОПИСАНИЕ ЛИТОЛОГИИ', 'LITOLOGIYA TAVSIFI') }}<textarea rows="3" :value="displayDescription(interval.description, interval.lithology)" :placeholder="tr('Укажите размер зёрен, цвет, текстуру и структуры…', 'Donalar o‘lchami, rangi, teksturasi va tuzilishini tavsiflang…')" @input="update('description', $event)"></textarea></label>
+    <label class="field-label">{{ tr('ОПИСАНИЕ ЛИТОЛОГИИ', 'LITOLOGIYA TAVSIFI') }}<textarea rows="3" :value="displayDescription(interval.description, interval.predicted_lithology || interval.lithology)" :placeholder="tr('Укажите размер зёрен, цвет, текстуру и структуры…', 'Donalar o‘lchami, rangi, teksturasi va tuzilishini tavsiflang…')" @input="update('description', $event)"></textarea></label>
     <div v-if="interval.predicted_lithology || interval.predicted_description" class="model-output">
       <span>{{ tr('ИСХОДНЫЙ ПРОГНОЗ МОДЕЛИ', 'MODELNING DASTLABKI BASHORATI') }}</span>
       <p><b>{{ translateLithology(interval.predicted_lithology) || tr('Литология не указана', 'Litologiya ko‘rsatilmagan') }}</b><span v-if="interval.predicted_description"> · {{ displayDescription(interval.predicted_description, interval.predicted_lithology) }}</span></p>
