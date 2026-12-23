@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import ProjectBoreholeManager from './ProjectBoreholeManager.vue'
+import CoreMeasurements from './CoreMeasurements.vue'
 import PageNav from './PageNav.vue'
 import DetectionEditor from './DetectionEditor.vue'
 import { localizeMessage, tr } from '../i18n/index.js'
@@ -15,6 +16,8 @@ const props = defineProps({
   segmenting: Boolean,
   reviewBusy: Boolean,
   dirtyIntervals: Boolean,
+  measurementDrafts: { type: Object, default: () => ({}) },
+  measurementError: Object,
   savingSegmentId: { type: [Number, String], default: null },
   savingMetadataSegmentId: { type: [Number, String], default: null },
   projects: { type: Array, default: () => [] },
@@ -30,7 +33,6 @@ const emit = defineEmits([
 const showMasks = ref(true)
 const editing = ref(false)
 const showCatalog = ref(false)
-const measurementDrafts = ref({})
 const metadataDrafts = ref({})
 const coreRuns = computed(() => props.job.core_segments || [])
 const offset = computed(() => (props.page - 1) * props.pageSize)
@@ -53,7 +55,7 @@ const isProcessing = computed(() => ['segment_queued', 'processing_image'].inclu
 const hasRuns = computed(() => coreRuns.value.length > 0)
 const canEdit = computed(() => !isProcessing.value && !['queued', 'classification_queued', 'classifying_lithology'].includes(props.job.status))
 const pendingDrafts = computed(() => props.dirtyIntervals || coreRuns.value.some(run =>
-  metadataChanged(run) || ['depth_from', 'depth_to', 'length_mm'].some(key => measurements(run)[key] !== (run[key] ?? ''))
+  metadataChanged(run) || ['depth_from', 'depth_to', 'length_mm'].some(key => props.measurementDrafts[run.id]?.[key] !== (run[key] ?? ''))
 ))
 function detectionsSaved(data) {
   editing.value = false
@@ -66,22 +68,6 @@ const maskMethod = computed(() => ({
   yolo11_instance_segmentation: 'YOLO',
   manual_review: tr('Ручная разметка', 'Qo‘lda belgilash'),
 }[props.job.core_detection_method]))
-
-watch(coreRuns, (runs, previousRuns = []) => {
-  // Saving one run refreshes the whole analysis. Keep edits on the other runs.
-  const previous = new Map(previousRuns.map((run) => [run.id, run]))
-  measurementDrafts.value = Object.fromEntries(runs.map((run) => {
-    const saved = previous.get(run.id)
-    if (saved && saved.depth_from === run.depth_from && saved.depth_to === run.depth_to && saved.length_mm === run.length_mm) {
-      return [run.id, measurementDrafts.value[run.id]]
-    }
-    return [run.id, {
-      depth_from: run.depth_from ?? '',
-      depth_to: run.depth_to ?? '',
-      length_mm: run.length_mm ?? '',
-    }]
-  }))
-}, { immediate: true })
 
 watch(() => JSON.stringify(coreRuns.value.map((run) => ({
   id: run.id,
@@ -111,10 +97,6 @@ function lithologyPrediction(run) {
   const match = props.job.lithology_predictions?.find(item => item.core_segment_id != null
     ? item.core_segment_id === run.id : item.sort_order === run.sort_order)
   return match?.predictions || []
-}
-
-function measurements(run) {
-  return measurementDrafts.value[run.id] || { depth_from: '', depth_to: '', length_mm: '' }
 }
 
 function metadata(run) {
@@ -156,15 +138,6 @@ function saveMetadata(run) {
   })
 }
 
-function saveMeasurements(run) {
-  const draft = measurements(run)
-  emit('save-measurements', {
-    id: run.id,
-    depth_from: draft.depth_from === '' ? null : Number(draft.depth_from),
-    depth_to: draft.depth_to === '' ? null : Number(draft.depth_to),
-    length_mm: draft.length_mm === '' ? null : Number(draft.length_mm),
-  })
-}
 </script>
 
 <template>
@@ -269,7 +242,9 @@ function saveMeasurements(run) {
           <article v-for="(run, index) in visibleRuns" :key="run.id" :id="'run-' + run.id" class="run-card" :class="{ 'picked-run': run.id === selectedRun }">
             <div class="run-card-image"><img loading="lazy" :src="`${apiUrl}${run.image_url}`" :alt="`${tr('Выделенный участок керна', 'Ajratilgan kern bo‘lagi')} ${offset + index + 1}`" /><span class="run-number">{{ tr('УЧАСТОК', 'BO‘LAK') }} {{ String(offset + index + 1).padStart(2, '0') }}</span></div>
             <div class="run-card-content"><div class="run-data"><span>{{ tr('ГЛУБИНА', 'CHUQURLIK') }}</span><strong>{{ displayDepth(run) }}</strong></div><div class="run-data"><span>{{ tr('ДЛИНА КЕРНА', 'KERN UZUNLIGI') }}</span><strong>{{ displayLength(run) }}</strong></div><div v-if="lithologyPrediction(run).length" class="run-data lithology-prediction"><span>{{ tr('ПРОГНОЗ DCID', 'DCID BASHORATI') }}</span><strong>{{ translateLithology(lithologyPrediction(run)[0].lithology) }} · {{ (lithologyPrediction(run)[0].confidence * 100).toFixed(1) }}%</strong><small v-if="lithologyPrediction(run).length > 1">{{ tr('Другие варианты:', 'Boshqa variantlar:') }} {{ lithologyPrediction(run).slice(1).map(item => translateLithology(item.lithology)).join(', ') }}</small></div>
-              <div class="measurement-editor"><div class="measurement-editor-title"><b>{{ tr('Измерения участка', 'Bo‘lak o‘lchovlari') }}</b><span>{{ tr('Введите значения, указанные на ящике керна', 'Kern qutisida ko‘rsatilgan qiymatlarni kiriting') }}</span></div><div class="measurement-fields"><label>{{ tr('НАЧАЛО ГЛУБИНЫ', 'BOSHLANG‘ICH CHUQURLIK') }} <small>{{ tr('м', 'm') }}</small><input type="number" min="0" step="0.01" :placeholder="tr('например, 124,50', 'masalan, 124.50')" v-model="measurementDrafts[run.id].depth_from" /></label><label>{{ tr('КОНЕЦ ГЛУБИНЫ', 'YAKUNIY CHUQURLIK') }} <small>{{ tr('м', 'm') }}</small><input type="number" min="0" step="0.01" :placeholder="tr('например, 125,50', 'masalan, 125.50')" v-model="measurementDrafts[run.id].depth_to" /></label><label>{{ tr('ДЛИНА КЕРНА', 'KERN UZUNLIGI') }} <small>{{ tr('мм', 'mm') }}</small><input type="number" min="0.1" step="0.1" :placeholder="tr('например, 1000', 'masalan, 1000')" v-model="measurementDrafts[run.id].length_mm" /></label></div><button class="measurement-save" :disabled="savingSegmentId === run.id" @click="saveMeasurements(run)">{{ savingSegmentId === run.id ? tr('Сохранение…', 'Saqlanmoqda…') : tr('Сохранить измерения', 'O‘lchovlarni saqlash') }}<span>↗</span></button></div>
+              <CoreMeasurements :core-id="run.id" :draft="measurementDrafts[run.id]" :saving="savingSegmentId === run.id"
+                :disabled="reviewBusy || savingSegmentId != null" :dirty-intervals="dirtyIntervals" :error="measurementError"
+                @save="emit('save-measurements', $event)" />
               <section class="run-metadata-editor">
                 <div class="run-metadata-heading"><span class="run-metadata-icon">⌖</span><div><b>{{ tr('Местоположение керна', 'Kern joylashuvi') }}</b><small>{{ tr('Назначается этому изображению отдельно', 'Faqat shu rasmga biriktiriladi') }}</small></div></div>
                 <div class="run-metadata-fields">

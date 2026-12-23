@@ -86,3 +86,23 @@ function selectLithology(event) {
     </div>
   </article>
 </template>
+
+<style scoped>
+.interval-card { padding: 0; border: 0; container-type: inline-size; }
+.interval-title { gap: 7px; font-size: 12px; letter-spacing: 0; }
+.confidence, .edited-tag { font-size: 10px; }
+.remove-interval-button { font-size: 12px; min-height: 30px; }
+.field-label, .depth-inputs label, .model-output > span { font-size: 10px; letter-spacing: .04em; color: #49677a; }
+.depth-inputs { grid-template-columns: minmax(0,1fr) 12px minmax(0,1fr); margin: 16px 0; }
+.depth-inputs input, .field-label input, .lithology-select, .field-label textarea { font-size: 13px; min-width: 0; color: var(--core-text); }
+.field-label textarea { min-height: 95px; }
+.lithology-select { min-height: 38px; width: 100%; }
+.field-label { margin-top: 16px; }
+.model-output { background: var(--core-marine-soft); padding: 12px; border-radius: 10px; }
+.model-output p, .model-output b { font-size: 12px; color: var(--core-marine); overflow-wrap: anywhere; }
+@container (width < 245px) {
+  .depth-inputs { grid-template-columns: minmax(0,1fr); }
+  .depth-inputs > span { display: none; }
+  .depth-range { white-space: normal; }
+}
+</style>

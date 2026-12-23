@@ -24,11 +24,13 @@
       { id: 11, depth_from: 0, depth_to: 0.5, lithology: 'Granite' },
       { id: 12, depth_from: 0.5, depth_to: 2, lithology: 'Basalt' },
     ],
-    removed: [],
+    removed: [], measurements: { depth_from: 0, depth_to: 2, length_mm: '' },
   })
   const added = []
+  let measurements
   createApp(Review, {
-    job: { filename: 'fixture.svg' }, groups: [group],
+    groups: [group],
+    onSaveMeasurements: values => { measurements = values },
     onAddInterval: draft => added.push(draft),
     onRemoveInterval(row) {
       group.removed.push(row)
@@ -45,58 +47,71 @@
       const [w, h] = vertical ? [120, 1200] : [1200, 120]
       group.imageUrl = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"/>`)
       await nextTick()
-      const image = find('.core-crop img')
-      image.scrollIntoView()
-      await image.decode()
-      // At desktop breakpoints the layout also reserves a column for the editor.
-      for (const size of [1080, window.innerWidth <= 760 ? 375 : 780]) {
+
+      for (let i = 0; i < 100 && !find('.core-strip image[visibility="visible"]'); i++) await frame()
+      const image = find('.core-strip image[visibility="visible"]')
+      check(image, 'Missing crop')
+      for (const size of [1080, 780, 375]) {
         fixture.style.width = size + 'px'
         await frame()
         await frame()
         const crop = image.getBoundingClientRect()
-        const scale = find('.depth-scale').getBoundingClientRect()
-        const band = find('.interval-band').getBoundingClientRect()
-        const length = vertical ? 'height' : 'width'
-        const offset = vertical ? 'top' : 'left'
-        check(Math.abs(crop.width / crop.height - w / h) < 0.02, `Image aspect ratio for ${w}×${h} at ${size}px: ${crop.width}×${crop.height}`)
-        check(Math.abs(crop[offset] - scale[offset]) < 1 && Math.abs(crop[length] - scale[length]) < 1, 'Scale alignment')
-        check(Math.abs(band[length] - crop[length] / 4) < 1, 'Interval alignment')
-        check(find('.depth-tick:first-child').textContent === '0.00' && find('.depth-tick:last-child').textContent === '2.00', 'Endpoints')
+        const scale = find('.run-label').getBoundingClientRect()
+        const band = find('.log-region').getBoundingClientRect()
+        check(Math.abs(crop.width / crop.height - 0.1) < 0.02, 'Vertical image aspect ratio')
+        check(Math.abs(crop.top - scale.top) < 1 && Math.abs(crop.height - scale.height) < 1, 'Scale alignment')
+        check(Math.abs(band.height - crop.height / 4) < 1, 'Interval alignment')
+        check(find('.log-tick:first-of-type').textContent === '0.00' && find('.log-tick:last-of-type').textContent === '2.00', 'Endpoints')
       }
     }
-
-    const add = () => find('.interval-heading-actions button').click()
-    findAllBands().at(-1).click()
+    const add = () => find('.interval-actions button').click()
+    const bands = () => fixture.querySelectorAll('.log-region:not(.gap)')
+    bands()[1].click()
     await nextTick()
-    check(find('.interval-card.selected').id === 'interval-12', 'Ruler selection')
-    check(find('.core-region-dialog[open] h2').textContent, 'Ruler popup')
-    find('.core-region-dialog .primary-button').click()
+    check(find('.interval-card').id === 'interval-12', 'Ruler selection')
+    check(find('.log-editor .measurement-fields input[name=depth_from]').value === '0', 'Zero starting depth')
+    for (const [name, value] of Object.entries({ depth_from: 15, depth_to: 17, length_mm: 1840 })) {
+      const field = find('.log-editor input[name=' + name + ']')
+      field.value = value
+      field.dispatchEvent(new Event('input'))
+    }
+    find('.measurement-save').click()
     await nextTick()
-    check(document.activeElement.id === 'interval-12', 'Open interval from popup')
+    check(measurements.id === 7 && measurements.depth_from === 15 && measurements.depth_to === 17 && measurements.length_mm === 1840, 'Core measurements')
     add()
     await nextTick()
     check(find('.split-interval input').value === '1.25', 'Default split at midpoint')
     find('.split-interval button[type=submit]').click()
     await nextTick()
     check(added[0].coreSegmentId === 7 && added[0].splitFrom === 12 && added[0].start === 1.25 && added[0].end === 2, 'Split range')
+    bands()[0].click()
+    await nextTick()
     find('.remove-interval-button').click()
     await nextTick()
-    check(findAllBands().length === 1, 'Removed band still visible')
+    check(bands().length === 1 && find('.gap'), 'Removed band still visible')
+    find('.gap').click()
+    await nextTick()
     add()
     check(!added[1].splitFrom && added[1].start === 0 && added[1].end === 0.5, 'Refill first gap')
     find('.removed-interval button').click()
     await nextTick()
-    check(findAllBands().length === 2, 'Restored band missing')
-
+    check(bands().length === 2 && !find('.gap'), 'Restored band missing')
+    group.intervals[0].depth_from = 0.1
+    group.intervals[1].depth_from = 0.75
+    await nextTick()
+    fixture.querySelectorAll('.gap')[1].click()
+    await nextTick()
+    add()
+    check(added[2].start === 0.5 && added[2].end === 0.75, 'Refill selected gap')
     locale.value = 'uz'
     group.depthTo = null
     await nextTick()
-    check(find('.ruler-heading').textContent.includes('100 %') && !find('.interval-band'), 'Missing depths')
+    find('.log-region').click()
+    await nextTick()
+    check(find('.log-region').getAttribute('aria-label').includes('100 %') && !bands().length, 'Missing depths')
     check(find('.remove-interval-button').textContent.includes('O‘chirish'), 'Localized removal')
-    result.textContent = 'Passed ruler alignment and interval controls.'
-  }
-  function findAllBands() {
-    return [...fixture.querySelectorAll('.interval-band')]
+    check(find('.measurement-save').textContent.includes('O‘lchovlarni saqlash'), 'Localized measurements')
+    result.textContent = 'Passed ruler alignment, measurements and interval controls.'
   }
 
   test().catch(error => {

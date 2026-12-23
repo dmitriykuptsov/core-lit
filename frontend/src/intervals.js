@@ -57,9 +57,9 @@ export function regionLabel(group, region, metre) {
   return `${positionLabel(group, region.start)} – ${positionLabel(group, region.end)} ${unit}`
 }
 
-export function rulerTicks(group, axisLength, vertical) {
+export function rulerTicks(group, axisLength) {
   const label = position => positionLabel(group, position)
-  const spacing = vertical ? 34 : Math.max(label(0).length, label(1).length, 7) * 7 + 16
+  const spacing = 34
   const span = hasDepths(group) ? group.depthTo - group.depthFrom : 100
   const target = Math.max(0.0001, span / Math.max(1, Math.floor(axisLength / spacing)))
   const magnitude = 10 ** Math.floor(Math.log10(target))

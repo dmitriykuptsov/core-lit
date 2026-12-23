@@ -23,7 +23,7 @@
     </svg>`
     return 'data:image/svg+xml,' + encodeURIComponent(svg)
   }
-  // IDs and depths are deliberately out of sequence. Only the first editor is on this page.
+  // IDs and depths are deliberately out of sequence.
   const cores = reactive([
     { id: 'first', coreSegmentId: 90, label: 'A', depthFrom: 40, depthTo: 44, imageUrl: crop(400, 100),
       intervals: [{ id: 8, depth_from: 40, depth_to: 41, lithology: 'Granite', description: 'Logged notes' }] },
@@ -35,50 +35,58 @@
         { position_from: 0.25, position_to: 1, lithology: 'Basalt', confidence: 0.6 },
       ] } },
   ])
-  let target = null
-  createApp(Review, { job: { filename: 'test.svg' }, cores, groups: [cores[0]], onShowCore: index => { target = index } }).mount('#fixture')
 
-  async function inspect(button, text) {
+  createApp(Review, { groups: cores }).mount('#fixture')
+
+  async function inspect(button) {
     button.click()
     await nextTick()
-    const dialog = find('.core-region-dialog[open]')
-    check(dialog?.textContent.includes(text), 'Expected popup with ' + text)
-    return dialog
+    await frame()
+    check(find('.log-editor') && !find('dialog'), 'Expected an inline editor')
+    check(button.getAttribute('aria-pressed') === 'true', 'Wrong selection')
+    return find('.log-editor')
   }
-  async function close(dialog) {
-    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }))
-    dialog.querySelector('.dismiss').click()
-    await closed
-  }
+
   async function test() {
     locale.value = 'ru'
     const runs = [...document.querySelectorAll('.log-run')]
     check(runs.map(run => run.dataset.core).join() === '90,7,43', 'Detection order changed')
-    const images = runs.map(run => run.querySelector('img'))
-    await Promise.all(images.map(image => image.decode()))
-    await frame()
-    await frame()
-    const [first, second] = images.map(image => image.getBoundingClientRect())
-    check(Math.abs(first.bottom - second.top) < 1 && first.width === second.width, 'Crops do not meet')
-    const transform = new DOMMatrix(getComputedStyle(images[0]).transform)
-    check(transform.b === 1 && getComputedStyle(images[1]).transform === 'none', 'Wrong axis direction')
+    check(document.querySelectorAll('.core-strip').length === 1 && !find('.results-section'), 'Duplicate core views')
+    const loaded = () => document.querySelectorAll('.core-strip image[visibility="visible"]')
+    for (let i = 0; i < 100 && loaded().length < 3; i++) await frame()
+    const images = [...loaded()]
+    check(images.length === 3, 'Missing crop')
+    const bounds = images.map(image => image.getBoundingClientRect())
+    for (let i = 1; i < bounds.length; i++) {
+      check(Math.abs(bounds[i - 1].bottom - bounds[i].top) < 1 && bounds[i - 1].width === bounds[i].width, 'Crops do not meet')
+    }
+    check(images[0].getCTM().b === 1 && images[1].getCTM().b === 0, 'Wrong axis direction')
     const band = runs[0].querySelector('button')
-    check(Math.abs(band.offsetHeight - first.height / 4) < 1, 'Region after rotation')
-    await close(await inspect(band, 'Logged notes'))
+    check(Math.abs(band.offsetHeight - bounds[0].height / 4) < 1, 'Region after rotation')
+    const editor = await inspect(band)
+    check(editor.querySelector('textarea').value === 'Logged notes', 'Original description')
+    const cone = find('.region-cone')
+    check(cone && cone.getBoundingClientRect().width > 0 && editor.offsetLeft > band.offsetLeft + band.offsetWidth, 'Missing connector')
+    check(cone.querySelector('path').getAttribute('d').startsWith('M0 0 L100 0'), 'Cone origin')
+    const height = band.offsetHeight
+    find('.log-controls button').click()
+    await nextTick()
+    check(band.offsetHeight < height && find('.region-cone'), 'Zoom lost selection')
     cores[0].intervals[0].description = 'Классификатор изображений DCID-35 определил этот интервал как «Гранит».\nNew notes'
     await nextTick()
-    await close(await inspect(band, 'New notes'))
-    await close(await inspect(runs[0].querySelector('.gap'), 'Без классификации'))
-    const other = await inspect(runs[1].querySelector('button'), 'Second core')
-    other.querySelector('.primary-button').click()
-    await nextTick()
-    check(target === 1, 'Incorrect target for editor page change')
+    check(editor.querySelector('textarea').value.includes('New notes'), 'Edited notes')
+    const gap = await inspect(runs[0].querySelector('.gap'))
+    check(gap.textContent.includes('Без классификации') && !gap.querySelector('textarea'), 'Unclassified gap')
+    const other = await inspect(runs[1].querySelector('button'))
+    check(other.querySelector('textarea').value === 'Second core', 'Direct switch between cores')
     locale.value = 'uz'
     await nextTick()
-    const model = await inspect(runs[2].querySelector('button'), '85.0%')
-    check(model.textContent.includes('0 – 25 %') && model.textContent.includes('Granit'), 'Normalized prediction')
-    await close(model)
-    result.textContent = 'Passed detection order, rotation, joins, edits and prediction popups.'
+    const model = await inspect(runs[2].querySelector('button'))
+    check(model.textContent.includes('85.0%') && model.textContent.includes('0 – 25 %') && model.textContent.includes('Granit'), 'Normalized prediction')
+    model.querySelector('.dismiss').click()
+    await nextTick()
+    check(!find('.log-editor') && !find('.region-cone'), 'Failed to close editor')
+    result.textContent = 'Passed detection order, rotation, joins, zoom, edits and predictions.'
   }
   test().catch(error => { result.textContent = error.message; throw error })
 </script>
