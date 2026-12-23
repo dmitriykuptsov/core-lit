@@ -18,6 +18,7 @@ from werkzeug.utils import secure_filename
 from PIL import Image
 
 from lithology_catalog import LITHOLOGY_RU, LITHOLOGY_UZ, seed_common_lithologies
+from lithology_review import save_intervals
 from dataset_imports import DatasetArchiveError, import_dataset_archive, import_lock
 from detection_review import BUSY, ReviewError, save_detections
 from model_registry import deployment_path, publish_active_checkpoint, registry_lock, remove_artifact_files, resolve_managed_path, store_checkpoint
@@ -918,11 +919,8 @@ def create_app():
                         or interval.depth_to != (interval.predicted_depth_to if interval.predicted_depth_to is not None else interval.depth_to)
                     )
             elif not segment.intervals:
-                prediction = next(
-                    (item for item in record.lithology_predictions if item.get("core_segment_id") == segment.id),
-                    None,
-                )
-                if prediction and prediction.get("bands"):
+                prediction = record.predictions_by_segment.get(segment.id)
+                if prediction and prediction.get("bands") and not prediction.get("intervals_removed"):
                     from vision.lithology import intervals_for_depth
 
                     interval_data = intervals_for_depth(prediction["bands"], depth_from, depth_to)
@@ -968,47 +966,37 @@ def create_app():
         db.session.commit()
         return jsonify(record.to_dict())
 
+    @app.patch("/api/analyses/<analysis_id>/intervals")
     @app.post("/api/analyses/<analysis_id>/segments/<int:segment_id>/intervals")
-    def create_manual_interval(analysis_id, segment_id):
-        """Add a user-entered lithology interval to one extracted core run."""
-        record = db.session.get(Analysis, analysis_id)
-        segment = db.session.get(CoreSegment, segment_id)
-        if not record or not segment or segment.analysis_id != record.id:
-            return jsonify({"error": "Участок керна не найден."}), 404
+    @app.put("/api/analyses/<analysis_id>/intervals/<int:interval_id>")
+    @app.delete("/api/analyses/<analysis_id>/intervals/<int:interval_id>")
+    def edit_intervals(analysis_id, segment_id=None, interval_id=None):
+        record = db.session.get(Analysis, analysis_id, with_for_update=True)
+        if not record:
+            return jsonify({"error": "Анализ не найден."}), 404
+        payload = request.get_json(silent=True) if request.method != "DELETE" else {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Не удалось сохранить изменения интервала."}), 400
+        if request.method == "POST":
+            payload.pop("id", None)
+            changes, deleted_ids = [{**payload, "core_segment_id": segment_id}], []
+        elif request.method == "PUT":
+            changes, deleted_ids = [{**payload, "id": interval_id}], []
+        elif request.method == "DELETE":
+            changes, deleted_ids = [], [interval_id]
+        else:
+            changes, deleted_ids = payload.get("intervals", []), payload.get("deleted_ids", [])
 
-        payload = request.get_json(silent=True) or {}
         try:
-            depth_from = float(payload.get("depth_from"))
-            depth_to = float(payload.get("depth_to"))
-        except (TypeError, ValueError):
-            return jsonify({"error": "Введите числовые значения начальной и конечной глубины интервала."}), 400
-        if depth_from < 0 or depth_to <= depth_from:
-            return jsonify({"error": "Конечная глубина интервала должна быть больше неотрицательной начальной глубины."}), 400
-        if segment.depth_from is not None and depth_from < segment.depth_from:
-            return jsonify({"error": "Интервал начинается раньше диапазона глубины этого участка керна."}), 400
-        if segment.depth_to is not None and depth_to > segment.depth_to:
-            return jsonify({"error": "Интервал заканчивается позже диапазона глубины этого участка керна."}), 400
-
-        lithology = payload.get("lithology", "Unknown / Unclassified")
-        description = payload.get("description", "")
-        if not isinstance(lithology, str) or not lithology.strip() or len(lithology) > 120:
-            return jsonify({"error": "Название литологии должно содержать от 1 до 120 символов."}), 400
-        if not isinstance(description, str):
-            return jsonify({"error": "Описание должно быть текстом."}), 400
-
-        interval = LithologyInterval(
-            analysis_id=record.id,
-            core_segment_id=segment.id,
-            sort_order=max((item.sort_order for item in segment.intervals), default=-1) + 1,
-            depth_from=depth_from,
-            depth_to=depth_to,
-            lithology=lithology.strip(),
-            description=description.strip(),
-            corrected=True,
-        )
-        db.session.add(interval)
-        db.session.commit()
-        return jsonify(interval.to_dict()), 201
+            edited = save_intervals(record, changes, deleted_ids)
+        except ReviewError as exc:
+            db.session.rollback()
+            return jsonify({"error": str(exc)}), exc.status
+        if request.method == "DELETE":
+            return "", 204
+        if request.method == "PATCH":
+            return jsonify(record.to_dict())
+        return jsonify(edited[0].to_dict()), 201 if request.method == "POST" else 200
 
     @app.post("/api/analyses/<analysis_id>/classify")
     def classify_segments(analysis_id):
@@ -1026,44 +1014,6 @@ def create_app():
         db.session.commit()
         classify_core_segments.delay(analysis_id)
         return jsonify(record.to_dict()), 202
-
-    @app.put("/api/analyses/<analysis_id>/intervals/<int:interval_id>")
-    def update_interval(analysis_id, interval_id):
-        record = db.session.get(Analysis, analysis_id)
-        if not record:
-            return jsonify({"error": "Анализ не найден."}), 404
-        interval = db.session.get(LithologyInterval, interval_id)
-        if not interval or interval.analysis_id != record.id:
-            return jsonify({"error": "Интервал не найден."}), 404
-
-        payload = request.get_json(silent=True) or {}
-        try:
-            depth_from = float(payload.get("depth_from", interval.depth_from))
-            depth_to = float(payload.get("depth_to", interval.depth_to))
-        except (TypeError, ValueError):
-            return jsonify({"error": "Значения глубины должны быть числами."}), 400
-        if depth_from < 0 or depth_to <= depth_from:
-            return jsonify({"error": "Интервал глубины должен начинаться с неотрицательного значения и иметь больший конец."}), 400
-
-        lithology = payload.get("lithology", interval.lithology)
-        description = payload.get("description", interval.description)
-        if not isinstance(lithology, str) or not lithology.strip() or len(lithology) > 120:
-            return jsonify({"error": "Название литологии должно содержать от 1 до 120 символов."}), 400
-        if not isinstance(description, str):
-            return jsonify({"error": "Описание должно быть текстом."}), 400
-
-        interval.depth_from = depth_from
-        interval.depth_to = depth_to
-        interval.lithology = lithology.strip()
-        interval.description = description.strip()
-        interval.corrected = (
-            interval.depth_from != (interval.predicted_depth_from if interval.predicted_depth_from is not None else interval.depth_from)
-            or interval.depth_to != (interval.predicted_depth_to if interval.predicted_depth_to is not None else interval.depth_to)
-            or interval.lithology != (interval.predicted_lithology or "")
-            or interval.description != (interval.predicted_description or "")
-        )
-        db.session.commit()
-        return jsonify(interval.to_dict())
 
     @app.errorhandler(413)
     def too_large(_error):

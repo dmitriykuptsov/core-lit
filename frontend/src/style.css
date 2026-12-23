@@ -652,3 +652,22 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .excel-download-mark{font-size:16px}
 @media(max-width:560px){.lithology-export-toolbar{align-items:stretch;flex-direction:column;padding:16px;border-radius:16px}.excel-export-button{width:100%;justify-content:space-between}}
 .run-card.picked-run { border-color: var(--core-wine); box-shadow: 0 0 0 3px #811f3b20 }
+
+/* Lithology review */
+.results-section .results-heading { flex-wrap: wrap; gap: 12px; }
+.results-section .panel-label { color: var(--core-marine); }
+.results-section .image-caption { margin-top: auto; overflow-wrap: anywhere; }
+fieldset.interval-list { min-width: 0; margin: 0; border: 0; }
+.interval-title { flex-wrap: wrap; }
+.interval-card.selected { border-color: var(--core-wine); box-shadow: 0 0 0 1px var(--core-wine); }
+.interval-card.selected .interval-index { color: var(--core-wine); font-weight: 600; }
+.interval-card .depth-range { min-width: fit-content; }
+.remove-interval-button { padding: 6px 8px; border: 0; border-radius: 7px; background: var(--core-wine-soft); color: var(--core-wine); font: 600 10px 'DM Sans', sans-serif; cursor: pointer; }
+.remove-interval-button:hover:enabled { background: var(--core-wine); color: #fff; }
+.remove-interval-button:disabled, .add-interval-button:disabled { opacity: .55; cursor: not-allowed; }
+.removed-interval, .interval-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 9px; padding: 8px 12px; color: var(--core-wine); background: var(--core-wine-soft); font-size: 11px; border-radius: 10px; }
+.split-interval { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 10px; background: var(--core-marine-soft); color: var(--core-marine); font-size: 11px; padding: 12px; }
+.split-interval b { grid-column: 1 / -1; }
+.split-interval select, .split-interval input { display: block; width: 100%; margin-top: 4px; border: 1px solid var(--core-line); background: white; color: var(--core-text); font: inherit; border-radius: 8px; padding: 8px; }
+.split-interval button[type=submit] { color: white; background: var(--core-marine); }
+.results-section .save-bar { padding-bottom: 12px; }

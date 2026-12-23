@@ -42,6 +42,16 @@ The editor asks for confirmation when edits affect logged intervals. Removing
 a core removes its intervals. Resizing keeps human-reviewed descriptions and
 clears stale predictions. Classify again to process new or changed crops.
 
+In lithology review, the ruler follows the classifier's image axis from left
+to right or top to bottom. It shows relative position until you save both
+depths, then maps the crop linearly to metres. Select a numbered band to open
+its interval. **Добавить интервал** fills the first gap or lets you split an
+existing interval at a chosen depth when the core is fully covered. Use
+**Удалить** to remove an interval and **Вернуть** to undo a pending removal.
+**Сохранить исправления** saves the changes across all cores together. Gaps
+are allowed. New and resized intervals must stay within the saved core
+depths and cannot overlap another interval on that core.
+
 When comparing methods, count missed runs and extra runs against independently
 reviewed masks on held-out trays. Check endpoint errors separately on partially
 filled channels. A low overlap count alone cannot establish accuracy.

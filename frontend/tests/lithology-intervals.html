@@ -1,0 +1,102 @@
+<!doctype html>
+<!-- Run npm run dev in frontend and open /tests/lithology-intervals.html. -->
+<meta charset="utf-8">
+<title>Lithology ruler and interval controls</title>
+<output id="result">Checking intervals…</output>
+<div id="fixture"></div>
+<script type="module">
+  import { createApp, nextTick, reactive } from 'vue'
+  import Review from '../src/components/LithologyReview.vue'
+  import { locale } from '../src/i18n/index.js'
+  import '../src/style.css'
+
+  const fixture = document.querySelector('#fixture')
+  const result = document.querySelector('#result')
+  const find = selector => fixture.querySelector(selector)
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+  function check(ok, message) {
+    if (!ok) throw new Error(message)
+  }
+
+  const group = reactive({
+    id: 'core-7', coreSegmentId: 7, label: 'Core 07', depthFrom: 0, depthTo: 2, imageUrl: '',
+    intervals: [
+      { id: 11, depth_from: 0, depth_to: 0.5, lithology: 'Granite' },
+      { id: 12, depth_from: 0.5, depth_to: 2, lithology: 'Basalt' },
+    ],
+    removed: [],
+  })
+  const added = []
+  createApp(Review, {
+    job: { filename: 'fixture.svg' }, groups: [group],
+    onAddInterval: draft => added.push(draft),
+    onRemoveInterval(row) {
+      group.removed.push(row)
+      group.intervals.splice(group.intervals.indexOf(row), 1)
+    },
+    onUpdateInterval(edit) {
+      check(edit.id === 11 && edit.field === '_removed' && !edit.value, 'Undo removal')
+      group.intervals.unshift(group.removed.pop())
+    },
+  }).mount(fixture)
+
+  async function test() {
+    for (const vertical of [false, true]) {
+      const [w, h] = vertical ? [120, 1200] : [1200, 120]
+      group.imageUrl = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"/>`)
+      await nextTick()
+      const image = find('.core-crop img')
+      image.scrollIntoView()
+      await image.decode()
+      // At desktop breakpoints the layout also reserves a column for the editor.
+      for (const size of [1080, window.innerWidth <= 760 ? 375 : 780]) {
+        fixture.style.width = size + 'px'
+        await frame()
+        await frame()
+        const crop = image.getBoundingClientRect()
+        const scale = find('.depth-scale').getBoundingClientRect()
+        const band = find('.interval-band').getBoundingClientRect()
+        const length = vertical ? 'height' : 'width'
+        const offset = vertical ? 'top' : 'left'
+        check(Math.abs(crop.width / crop.height - w / h) < 0.02, `Image aspect ratio for ${w}×${h} at ${size}px: ${crop.width}×${crop.height}`)
+        check(Math.abs(crop[offset] - scale[offset]) < 1 && Math.abs(crop[length] - scale[length]) < 1, 'Scale alignment')
+        check(Math.abs(band[length] - crop[length] / 4) < 1, 'Interval alignment')
+        check(find('.depth-tick:first-child').textContent === '0.00' && find('.depth-tick:last-child').textContent === '2.00', 'Endpoints')
+      }
+    }
+
+    const add = () => find('.interval-heading-actions button').click()
+    findAllBands().at(-1).click()
+    await nextTick()
+    check(find('.interval-card.selected').id === 'interval-12', 'Ruler selection')
+    add()
+    await nextTick()
+    check(find('.split-interval input').value === '1.25', 'Default split at midpoint')
+    find('.split-interval button[type=submit]').click()
+    await nextTick()
+    check(added[0].coreSegmentId === 7 && added[0].splitFrom === 12 && added[0].start === 1.25 && added[0].end === 2, 'Split range')
+    find('.remove-interval-button').click()
+    await nextTick()
+    check(findAllBands().length === 1, 'Removed band still visible')
+    add()
+    check(!added[1].splitFrom && added[1].start === 0 && added[1].end === 0.5, 'Refill first gap')
+    find('.removed-interval button').click()
+    await nextTick()
+    check(findAllBands().length === 2, 'Restored band missing')
+
+    locale.value = 'uz'
+    group.depthTo = null
+    await nextTick()
+    check(find('.ruler-heading').textContent.includes('100 %') && !find('.interval-band'), 'Missing depths')
+    check(find('.remove-interval-button').textContent.includes('O‘chirish'), 'Localized removal')
+    result.textContent = 'Passed ruler alignment and interval controls.'
+  }
+  function findAllBands() {
+    return [...fixture.querySelectorAll('.interval-band')]
+  }
+
+  test().catch(error => {
+    result.textContent = error.message
+    throw error
+  })
+</script>

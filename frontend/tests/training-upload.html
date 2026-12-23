@@ -1,0 +1,86 @@
+<!doctype html>
+<!-- Run npm run dev in frontend and open /tests/training-upload.html. -->
+<meta charset="utf-8">
+<title>Training upload and background refresh</title>
+<output id="result">Checking upload status…</output>
+<div id="training"></div>
+<script type="module">
+  import { createApp, nextTick } from 'vue'
+  import TrainingCenter from '../src/components/TrainingCenter.vue'
+  import { locale } from '../src/i18n/index.js'
+
+  const result = document.querySelector('#result')
+  const query = selector => document.querySelector(selector)
+  const check = (condition, message) => { if (!condition) throw new Error(message) }
+  const items = count => [{ id: 'core_runs', model_type: 'core_segmentation', ready: true, image_count: count, class_count: 2 }]
+  const job = { model_type: 'lithology', status: 'failed', error: 'Old DCID error', created_at: '2026-01-01', config: { epochs: 10 } }
+  const response = (items, status = 200) => ({
+    status, ok: status === 200,
+    json: async () => {
+      if (status === 502) throw new SyntaxError('Empty response')
+      return { items }
+    },
+  })
+  let poll, xhr, resolvePoll, calls = 0
+  let readJobs = () => response([job])
+  window.setInterval = fn => { poll = fn; return 1 }
+  window.fetch = async url => {
+    calls++
+    if (url.includes('/training/jobs')) return readJobs()
+    return response(url.includes('/training/datasets') ? items(30) : [])
+  }
+  window.XMLHttpRequest = class extends EventTarget {
+    upload = new EventTarget()
+    open() { xhr = this }
+    send() {}
+    finish(status, body) {
+      this.status = status
+      this.responseText = JSON.stringify(body)
+      this.dispatchEvent(new Event('load'))
+      this.dispatchEvent(new Event('loadend'))
+    }
+  }
+
+  async function startUpload() {
+    const file = new File(['test'], 'train.zip')
+    const input = query('input[type=file]')
+    Object.defineProperty(input, 'files', { value: [file], configurable: true })
+    input.dispatchEvent(new Event('change'))
+    await nextTick()
+  }
+  async function test() {
+    locale.value = 'ru'
+    const app = createApp(TrainingCenter)
+    app.mount('#training')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    check(query('.dataset-stats b')?.textContent === '30', 'Initial dataset')
+    check(!query('.live-training-panel').textContent.includes(job.error), 'DCID failure displayed as YOLO')
+    readJobs = () => new Promise(resolve => { resolvePoll = resolve })
+    const pending = poll()
+    await startUpload()
+    const before = calls
+    resolvePoll(response([], 502))
+    await pending
+    await poll()
+    check(calls === before, 'Polled during upload')
+    check(!query('.training-alert') && query('.live-training-panel').textContent.includes('train.zip'), 'Upload obscured by stale poll')
+    readJobs = () => response([], 502)
+    xhr.finish(200, { items: items(143), image_count: 143, class_count: 2 })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    check(query('.training-alert.success') && query('.training-alert.warning')?.textContent.includes('502'), 'Status warning hid successful upload')
+    check(query('.dataset-stats b').textContent === '143', 'Upload count was lost')
+    readJobs = () => response([job])
+    await poll()
+    check(!query('.training-alert.warning'), 'Warning stayed after recovery')
+    await startUpload()
+    xhr.finish(502, null)
+    await nextTick()
+    check(query('[role=alert]')?.textContent.includes('ZIP (HTTP 502)'), 'Missing upload error')
+    app.unmount()
+    result.textContent = 'Passed'
+  }
+  test().catch(error => {
+    result.textContent = error.message
+    throw error
+  })
+</script>

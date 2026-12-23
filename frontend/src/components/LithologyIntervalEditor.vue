@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
+import { formatDepth } from '../intervals.js'
 import { locale, tr } from '../i18n/index.js'
 import { lithologyKey, translateCategory, translateLithology } from '../i18n/ru.js'
 
@@ -8,7 +9,7 @@ const props = defineProps({
   index: { type: Number, required: true },
   lithologyClasses: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['update'])
+const emit = defineEmits(['update', 'remove'])
 const customMode = ref(false)
 const catalogClasses = computed(() => props.lithologyClasses || [])
 const categories = computed(() => {
@@ -50,10 +51,6 @@ function selectLithology(event) {
   }
 }
 
-function shownDepth(value) {
-  return value === '' || value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(2)
-}
-
 function displayDescription(value, lithology) {
   if (!value) return ''
   const text = String(value)
@@ -69,17 +66,21 @@ function displayDescription(value, lithology) {
 </script>
 
 <template>
-  <article class="interval-card">
+  <article :id="'interval-' + interval.id" class="interval-card" tabindex="-1">
     <div class="interval-title">
       <span class="interval-index">{{ String(index + 1).padStart(2, '0') }}</span>
-      <span class="depth-range">{{ shownDepth(interval.depth_from) }} — {{ shownDepth(interval.depth_to) }} {{ tr('м', 'm') }}</span>
-      <span v-if="interval.corrected" class="edited-tag">{{ tr('ИЗМЕНЕНО', 'O‘ZGARTIRILDI') }}</span>
+      <span class="depth-range">{{ formatDepth(interval.depth_from) }} — {{ formatDepth(interval.depth_to) }} {{ tr('м', 'm') }}</span>
+      <span v-if="interval._isNew" class="edited-tag">{{ tr('НОВЫЙ', 'YANGI') }}</span>
+      <span v-else-if="interval.corrected" class="edited-tag">{{ tr('ИЗМЕНЕНО', 'O‘ZGARTIRILDI') }}</span>
       <span v-else-if="interval.confidence != null" class="confidence">{{ Math.round(interval.confidence * 100) }}% · {{ tr('МОДЕЛЬ', 'MODEL') }}</span>
+      <button type="button" class="remove-interval-button" :aria-label="tr(`Удалить интервал ${index + 1}`, `${index + 1}-intervalni o‘chirish`)" @click.stop="emit('remove')">
+        {{ tr('Удалить', 'O‘chirish') }}
+      </button>
     </div>
     <div class="depth-inputs">
-      <label>{{ tr('ОТ', 'DAN') }} ({{ tr('м', 'm') }})<input type="number" min="0" step="0.01" :value="interval.depth_from" @input="update('depth_from', $event)" /></label>
+      <label>{{ tr('ОТ', 'DAN') }} ({{ tr('м', 'm') }})<input type="number" min="0" step="0.0001" :value="interval.depth_from" @input="update('depth_from', $event)" /></label>
       <span>→</span>
-      <label>{{ tr('ДО', 'GACHA') }} ({{ tr('м', 'm') }})<input type="number" min="0" step="0.01" :value="interval.depth_to" @input="update('depth_to', $event)" /></label>
+      <label>{{ tr('ДО', 'GACHA') }} ({{ tr('м', 'm') }})<input type="number" min="0" step="0.0001" :value="interval.depth_to" @input="update('depth_to', $event)" /></label>
     </div>
     <label class="field-label">{{ tr('КЛАСС ЛИТОЛОГИИ', 'LITOLOGIYA SINFI') }}
       <select class="lithology-select" :value="selectedClass" @change="selectLithology">
@@ -89,7 +90,7 @@ function displayDescription(value, lithology) {
         </optgroup>
         <option value="__custom__">{{ tr('Другое / ввести свой класс…', 'Boshqa / sinfni o‘zingiz kiriting…') }}</option>
       </select>
-      <input v-if="customMode" class="lithology-custom-input" type="text" :value="interval.lithology" :placeholder="tr('Введите класс литологии', 'Litologiya sinfini kiriting')" @input="update('lithology', $event)" />
+      <input v-if="customMode" class="lithology-custom-input" type="text" maxlength="120" :value="interval.lithology" :placeholder="tr('Введите класс литологии', 'Litologiya sinfini kiriting')" @input="update('lithology', $event)" />
     </label>
     <label class="field-label">{{ tr('ОПИСАНИЕ ЛИТОЛОГИИ', 'LITOLOGIYA TAVSIFI') }}<textarea rows="3" :value="displayDescription(interval.description, interval.lithology)" :placeholder="tr('Укажите размер зёрен, цвет, текстуру и структуры…', 'Donalar o‘lchami, rangi, teksturasi va tuzilishini tavsiflang…')" @input="update('description', $event)"></textarea></label>
     <div v-if="interval.predicted_lithology || interval.predicted_description" class="model-output">

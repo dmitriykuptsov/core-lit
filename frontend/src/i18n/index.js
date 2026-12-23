@@ -30,6 +30,7 @@ const messagesUz = {
   'Размер изображения не должен превышать 25 МБ.': 'Rasm hajmi 25 MB dan oshmasligi kerak.',
   'Анализ не найден.': 'Tahlil topilmadi.',
   'Участок керна не найден.': 'Kern bo‘lagi topilmadi.',
+  'Интервалы одного участка керна не должны пересекаться.': 'Bitta kern bo‘lagidagi intervallar bir-birini qoplamasligi kerak.',
   'Интервал не найден.': 'Interval topilmadi.',
   'Добавьте хотя бы один распознанный участок керна.': 'Kamida bitta aniqlangan kern bo‘lagini kiriting.',
   'Нельзя заменять участки керна после классификации интервалов литологии.': 'Litologiya intervallari tasniflangach, kern bo‘laklarini almashtirib bo‘lmaydi.',

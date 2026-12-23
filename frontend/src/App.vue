@@ -41,15 +41,15 @@ const job = ref(null)
 watch(() => job.value?.core_segments?.length, count => {
   runPage.value = Math.min(runPage.value, Math.max(1, Math.ceil((count || 0) / runPageSize)))
 })
-const savedIntervals = ref({})
+const intervalEdits = ref({})
+const intervalError = ref('')
+const processingStatuses = ['queued', 'segment_queued', 'processing_image', 'classification_queued', 'classifying_lithology']
 let pollTimer
 let libraryRequestId = 0
 
-const dirtyIntervals = computed(() => (job.value?.intervals || []).filter((interval) => {
-  if (interval._isNew) return true
-  const saved = savedIntervals.value[interval.id]
-  return saved && ['depth_from', 'depth_to', 'lithology', 'description'].some((key) => interval[key] !== saved[key])
-}))
+const dirtyIntervals = computed(() => Object.values(intervalEdits.value))
+const intervalBusy = computed(() => classifying.value || segmenting.value || savingSegmentId.value != null ||
+  savingMetadataSegmentId.value != null || processingStatuses.includes(job.value?.status))
 const hasCoreLength = computed(() => Boolean(job.value?.core_segments?.some((run) => run.pixel_length != null)))
 const needsClassification = computed(() => job.value?.core_segments?.some(run =>
   !job.value.lithology_predictions?.some(item => item.core_segment_id != null
@@ -62,6 +62,19 @@ const depthsComplete = computed(() => {
 
 const resultGroups = computed(() => {
   if (!job.value) return []
+  // Overlay local edits on the saved rows. A metadata refresh must not drop drafts.
+  const rows = [...(job.value.intervals || []), ...dirtyIntervals.value.filter(row => row._isNew)]
+  // Insert drafts in depth order without moving a card while its inputs are being typed.
+  rows.sort((a, b) => (a._initialStart ?? a.depth_from) - (b._initialStart ?? b.depth_from))
+  const byCore = new Map()
+  for (const row of rows) {
+    const interval = intervalEdits.value[row.id] || row
+    const key = row.core_segment_id ?? null
+    if (!byCore.has(key)) byCore.set(key, { intervals: [], removed: [] })
+    const group = byCore.get(key)
+    if (interval._removed) group.removed.push(interval)
+    else group.intervals.push(interval)
+  }
   const groups = (job.value.core_segments || [])
     .slice(runOffset.value, runOffset.value + runPageSize)
     .map((segment, index) => ({
@@ -69,40 +82,27 @@ const resultGroups = computed(() => {
       coreSegmentId: segment.id,
       label: `${tr('Керн', 'Kern')} ${String(runOffset.value + index + 1).padStart(2, '0')}`,
       imageUrl: `${apiUrl}${segment.image_url}`,
-      intervals: segment.intervals || [],
+      depthFrom: segment.depth_from,
+      depthTo: segment.depth_to,
+      prediction: job.value.lithology_predictions?.find(item => item.core_segment_id != null
+        ? item.core_segment_id === segment.id : item.sort_order === segment.sort_order),
+      ...(byCore.get(segment.id) || { intervals: [], removed: [] }),
     }))
-  const unassigned = (job.value.intervals || []).filter((interval) => interval.core_segment_id == null)
-  if (unassigned.length && runPage.value === 1) {
+  if (byCore.has(null) && runPage.value === 1) {
     groups.push({
       id: 'unassigned',
       label: job.value.core_segments?.length ? tr('Интервалы без участка', 'Bo‘lakka biriktirilmagan intervallar') : tr('Ящик керна', 'Kern qutisi'),
       imageUrl: `${apiUrl}${job.value.image_url}`,
-      intervals: unassigned,
+      ...byCore.get(null),
     })
   }
   return groups
 })
 
-function rememberIntervals(intervals = []) {
-  savedIntervals.value = Object.fromEntries(intervals.map((interval) => [interval.id, {
-    depth_from: interval.depth_from,
-    depth_to: interval.depth_to,
-    lithology: interval.lithology,
-    description: interval.description,
-  }]))
-}
-
-function rememberIntervalsWhenNew(intervals = []) {
-  for (const interval of intervals) {
-    if (!savedIntervals.value[interval.id]) {
-      savedIntervals.value[interval.id] = {
-        depth_from: interval.depth_from,
-        depth_to: interval.depth_to,
-        lithology: interval.lithology,
-        description: interval.description,
-      }
-    }
-  }
+function resetIntervalEdits() {
+  intervalEdits.value = {}
+  intervalError.value = ''
+  saveMessage.value = ''
 }
 
 function showLibrary() {
@@ -271,9 +271,9 @@ async function openAnalysis(id, segmentId = null) {
     selectedRun.value = segmentId
     const index = data.core_segments.findIndex(run => run.id === segmentId)
     runPage.value = 1 + Math.floor(Math.max(0, index) / runPageSize)
-    rememberIntervals(data.intervals)
-    saveMessage.value = ''
+    resetIntervalEdits()
     view.value = 'review'
+    if (processingStatuses.includes(data.status)) pollTimer = setInterval(loadJob, 1800)
     await nextTick()
     if (index >= 0) document.getElementById('run-' + segmentId)?.scrollIntoView({ block: 'center' })
     else window.scrollTo(0, 0)
@@ -296,7 +296,7 @@ async function startAnalysis(file) {
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Не удалось загрузить изображение.')
     job.value = data
-    rememberIntervals(data.intervals)
+    resetIntervalEdits()
     view.value = 'review'
     await loadLibrary()
     pollTimer = setInterval(loadJob, 1800)
@@ -314,7 +314,6 @@ async function loadJob() {
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Не удалось обновить статус анализа.')
     job.value = data
-    rememberIntervalsWhenNew(data.intervals)
     if (['ready_for_detection', 'awaiting_segmentation_model', 'awaiting_lithology_model', 'segmentation_complete', 'complete', 'failed'].includes(data.status)) {
       clearInterval(pollTimer)
     }
@@ -327,9 +326,8 @@ async function loadJob() {
 
 function detectionsSaved(data) {
   job.value = data
-  rememberIntervals(data.intervals)
+  resetIntervalEdits()
   error.value = ''
-  saveMessage.value = ''
   loadLibrary()
 }
 
@@ -370,42 +368,40 @@ async function retrySegmentation() {
 }
 
 function updateInterval({ id, field, value }) {
-  if (!job.value) return
-  const update = (items = []) => items.map((interval) => interval.id === id ? { ...interval, [field]: value } : interval)
-  job.value.intervals = update(job.value.intervals)
-  job.value.core_segments = (job.value.core_segments || []).map((segment) => ({
-    ...segment,
-    intervals: update(segment.intervals),
-  }))
+  const saved = job.value.intervals.find(row => row.id === id)
+  const edit = { ...(intervalEdits.value[id] || saved), [field]: value }
+  if (saved && !edit._removed && ['depth_from', 'depth_to', 'lithology', 'description'].every(key => saved[key] === edit[key])) {
+    delete intervalEdits.value[id]
+  } else {
+    intervalEdits.value[id] = edit
+  }
   saveMessage.value = ''
+  intervalError.value = ''
 }
 
-function addManualInterval(coreSegmentId) {
-  const segment = (job.value?.core_segments || []).find((item) => item.id === coreSegmentId)
-  if (!segment) return
-  const orderedIntervals = [...(segment.intervals || [])].sort((left, right) => Number(left.depth_from) - Number(right.depth_from))
-  const previousEnd = orderedIntervals.length ? orderedIntervals[orderedIntervals.length - 1].depth_to : null
-  const draft = {
-    id: `draft-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    core_segment_id: coreSegmentId,
-    sort_order: (segment.intervals || []).length,
-    depth_from: previousEnd ?? segment.depth_from ?? '',
-    depth_to: segment.depth_to ?? '',
-    predicted_depth_from: null,
-    predicted_depth_to: null,
-    predicted_lithology: null,
-    lithology: 'Unknown / Unclassified',
-    predicted_description: null,
-    description: '',
-    confidence: null,
-    corrected: true,
-    _isNew: true,
+function addManualInterval({ id, coreSegmentId, start, end, splitFrom }) {
+  if (splitFrom != null) updateInterval({ id: splitFrom, field: 'depth_to', value: start })
+  intervalEdits.value[id] = {
+    id, core_segment_id: coreSegmentId, depth_from: start, depth_to: end,
+    lithology: 'Unknown / Unclassified', description: '', corrected: true, _isNew: true,
+    _splitFrom: splitFrom, _initialStart: start, _originalEnd: end,
   }
-  job.value.intervals = [...(job.value.intervals || []), draft]
-  job.value.core_segments = job.value.core_segments.map((item) => item.id === coreSegmentId
-    ? { ...item, intervals: [...(item.intervals || []), draft] }
-    : item)
   saveMessage.value = ''
+  intervalError.value = ''
+}
+
+function removeInterval(interval) {
+  if (!interval._isNew) {
+    updateInterval({ id: interval.id, field: '_removed', value: true })
+    return
+  }
+  // Discarding a new split also restores the boundary unless it was edited again.
+  const parent = intervalEdits.value[interval._splitFrom]
+  if (parent && parent.depth_to === interval._initialStart && interval.depth_to === interval._originalEnd) {
+    updateInterval({ id: parent.id, field: 'depth_to', value: interval._originalEnd })
+  }
+  delete intervalEdits.value[interval.id]
+  intervalError.value = ''
 }
 
 async function saveSegmentMeasurements(payload) {
@@ -425,7 +421,7 @@ async function saveSegmentMeasurements(payload) {
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Не удалось сохранить измерения участка.')
     job.value = data
-    rememberIntervals(data.intervals)
+    resetIntervalEdits()
     saveMessage.value = 'Измерения участка сохранены.'
     await loadLibrary()
   } catch (err) {
@@ -436,7 +432,7 @@ async function saveSegmentMeasurements(payload) {
 }
 
 async function saveCoreMetadata(payload) {
-  if (!job.value?.id || savingMetadataSegmentId.value != null) return
+  if (!job.value?.id || savingMetadataSegmentId.value != null || saving.value) return
   savingMetadataSegmentId.value = payload.id
   error.value = ''
   try {
@@ -485,41 +481,43 @@ async function exportLithologyExcel() {
 }
 
 async function saveCorrections() {
-  if (!job.value || !dirtyIntervals.value.length || saving.value) return
+  if (!job.value || !dirtyIntervals.value.length || saving.value || intervalBusy.value) return
   saving.value = true
   error.value = ''
+  intervalError.value = ''
   saveMessage.value = ''
+  const analysisId = job.value.id
   try {
-    for (const interval of dirtyIntervals.value) {
-      if (interval.depth_from === '' || interval.depth_to === '' || !Number.isFinite(Number(interval.depth_from)) || !Number.isFinite(Number(interval.depth_to)) || Number(interval.depth_from) < 0 || Number(interval.depth_to) <= Number(interval.depth_from)) {
+    const intervals = []
+    const deleted_ids = []
+    for (const row of dirtyIntervals.value) {
+      if (row._removed) {
+        deleted_ids.push(row.id)
+        continue
+      }
+      const { depth_from, depth_to, lithology, description } = row
+      if (!Number.isFinite(depth_from) || !Number.isFinite(depth_to) || depth_from < 0 || depth_to <= depth_from) {
         throw new Error('Для каждого интервала укажите корректную начальную глубину и большую конечную глубину.')
       }
-      if (!interval.lithology?.trim()) {
-        throw new Error('Перед сохранением укажите класс литологии для каждого интервала.')
-      }
-      const url = interval._isNew
-        ? `${apiUrl}/api/analyses/${job.value.id}/segments/${interval.core_segment_id}/intervals`
-        : `${apiUrl}/api/analyses/${job.value.id}/intervals/${interval.id}`
-      const response = await fetch(url, {
-        method: interval._isNew ? 'POST' : 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          depth_from: interval.depth_from,
-          depth_to: interval.depth_to,
-          lithology: interval.lithology,
-          description: interval.description,
-        }),
+      if (!lithology?.trim()) throw new Error('Перед сохранением укажите класс литологии для каждого интервала.')
+      intervals.push({
+        ...(row._isNew ? { core_segment_id: row.core_segment_id } : { id: row.id }),
+        depth_from, depth_to, lithology, description,
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Не удалось сохранить изменения интервала.')
-      const replace = (items = []) => items.map((item) => item.id === interval.id ? data : item)
-      job.value.intervals = replace(job.value.intervals)
-      job.value.core_segments = (job.value.core_segments || []).map((segment) => ({ ...segment, intervals: replace(segment.intervals) }))
     }
-    rememberIntervals(job.value.intervals)
+    const response = await fetch(`${apiUrl}/api/analyses/${analysisId}/intervals`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ intervals, deleted_ids }),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Не удалось сохранить изменения интервала.')
+    if (job.value?.id !== analysisId) return
+    job.value = data
+    resetIntervalEdits()
     saveMessage.value = 'Исправления сохранены вместе с исходными прогнозами модели.'
   } catch (err) {
-    error.value = err.message || 'Не удалось сохранить исправления.'
+    intervalError.value = err.message || 'Не удалось сохранить исправления.'
   } finally {
     saving.value = false
   }
@@ -551,7 +549,10 @@ onBeforeUnmount(() => clearInterval(pollTimer))
         <div><span class="section-kicker">{{ tr('КЛАССИФИКАТОР ЛИТОЛОГИИ DCID', 'DCID LITOLOGIYA TASNIFLAGICHI') }}</span><p>{{ ['classification_queued', 'classifying_lithology'].includes(job.status) ? tr('Классифицируем текстуры керна…', 'Kern teksturalari tasniflanmoqda…') : job.status === 'complete' ? tr('Прогнозы готовы к проверке.', 'Bashoratlar tekshirishga tayyor.') : tr('Фрагменты изображения будут сопоставлены с глубиной после ввода её начального и конечного значений. Вы также можете создать интервалы вручную.', 'Boshlang‘ich va yakuniy chuqurlik kiritilgach, rasm bo‘laklari chuqurlik bilan bog‘lanadi. Intervallarni qo‘lda ham yaratishingiz mumkin.') }}</p></div>
         <button v-if="['segmentation_complete', 'awaiting_lithology_model', 'failed'].includes(job.status) && needsClassification" class="primary-button" :disabled="classifying || !!dirtyIntervals.length" @click="requestClassification">{{ classifying ? tr('Добавление в очередь…', 'Navbatga qo‘shilmoqda…') : tr('Классифицировать литологию', 'Litologiyani tasniflash') }}<span>↗</span></button>
       </section>
-      <LithologyReview v-if="resultGroups.length" :groups="resultGroups" :job="job" :lithology-classes="lithologyClasses" :dirty-count="dirtyIntervals.length" :saving="saving" :exporting="exportingExcel" :save-message="saveMessage" @update-interval="updateInterval" @add-interval="addManualInterval" @save="saveCorrections" @export="exportLithologyExcel" />
+      <LithologyReview v-if="resultGroups.length" :groups="resultGroups" :job="job" :lithology-classes="lithologyClasses"
+        :dirty-count="dirtyIntervals.length" :saving="saving" :busy="intervalBusy" :exporting="exportingExcel"
+        :save-message="saveMessage" :error="intervalError" @update-interval="updateInterval"
+        @add-interval="addManualInterval" @remove-interval="removeInterval" @save="saveCorrections" @export="exportLithologyExcel" />
       <section class="workflow-summary" :aria-label="tr('Этапы анализа', 'Tahlil bosqichlari')">
         <div class="workflow-summary-heading"><div><span class="section-kicker">{{ tr('ЭТАПЫ АНАЛИЗА', 'TAHLIL BOSQICHLARI') }}</span><h2>{{ tr('От снимка ящика до измерений', 'Quti rasmlaridan o‘lchovlargacha') }}</h2></div><span class="workflow-local"><i></i> {{ tr('ЛОКАЛЬНАЯ ОБРАБОТКА', 'MAHALLIY QAYTA ISHLASH') }}</span></div>
         <div class="workflow-summary-steps">
